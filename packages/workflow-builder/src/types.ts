@@ -1,6 +1,6 @@
 import type { RuleCondition } from '@ontology/ontology-core';
 
-export type WorkflowNodeType = 'trigger' | 'action' | 'function' | 'fork' | 'join' | 'llm';
+export type WorkflowNodeType = 'trigger' | 'action' | 'function' | 'fork' | 'join' | 'llm' | 'loop' | 'subgraph';
 export type WorkflowStatus = 'draft' | 'active';
 
 export interface WorkflowNode {
@@ -32,6 +32,15 @@ export interface WorkflowDefinition {
   version: number;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface WorkflowVersion {
+  id: string;
+  workflowApiName: string;
+  version: number;
+  displayName?: string;
+  graph: WorkflowGraph;
+  createdAt: string;
 }
 
 export interface WorkflowNodeRun {
@@ -85,4 +94,18 @@ export interface LlmNodeConfig {
   prompt: string;
   systemPrompt?: string;
   model?: string;
+}
+
+export interface SubgraphNodeConfig {
+  workflowApiName: string;
+}
+
+export interface LoopNodeConfig {
+  source: 'items' | 'query';
+  objectType?: string;
+  limit?: number;
+  operation: 'action' | 'function';
+  actionApiName?: string;
+  function?: string;
+  params?: Record<string, unknown>;
 }

@@ -23,3 +23,13 @@ CREATE TABLE IF NOT EXISTS workflow_run (
 );
 
 CREATE INDEX IF NOT EXISTS idx_workflow_run_api ON workflow_run(workflow_api_name, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS workflow_version (
+  id TEXT PRIMARY KEY,
+  workflow_api_name TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  display_name TEXT,
+  graph JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE(workflow_api_name, version)
+);

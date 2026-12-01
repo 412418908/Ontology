@@ -2826,6 +2826,9 @@ async function validateWorkflowRefs(graph: any): Promise<string[]> {
     if (n.type === 'function' && n.config?.function && !(await repo.getFunction(n.config.function))) {
       errors.push(`Function 不存在: ${n.config.function}`);
     }
+    if (n.type === 'subgraph' && n.config?.workflowApiName && !(await workflowRepo.get(n.config.workflowApiName))) {
+      errors.push(`子流程不存在: ${n.config.workflowApiName}`);
+    }
   }
   return errors;
 }
@@ -2892,6 +2895,31 @@ app.post('/api/workflows/:apiName/run', async (req, res) => {
     const engine = new WorkflowEngine(repo, workflowRepo, sb);
     const run = await engine.run(wf, req.body ?? {});
     res.json({ ok: run.status === 'succeeded', run });
+  } catch (e: any) { res.status(400).json({ error: e.message }); }
+});
+
+app.post('/api/workflows/:apiName/publish', async (req, res) => {
+  try {
+    const wf = await workflowRepo.get(req.params.apiName);
+    if (!wf) return res.status(404).json({ error: 'not found' });
+    const sb = await getSandbox();
+    const engine = new WorkflowEngine(repo, workflowRepo, sb);
+    const errors = [...engine.validate(wf), ...(await validateWorkflowRefs(wf.graph))];
+    if (errors.length) throw new Error(errors.join('; '));
+    const version = await workflowRepo.publish(req.params.apiName);
+    res.json({ ok: true, version });
+  } catch (e: any) { res.status(400).json({ error: e.message }); }
+});
+
+app.get('/api/workflows/:apiName/versions', async (req, res) => {
+  try { res.json(await workflowRepo.listVersions(req.params.apiName)); }
+  catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/workflows/:apiName/versions/:version/rollback', async (req, res) => {
+  try {
+    await workflowRepo.rollback(req.params.apiName, Number(req.params.version));
+    res.json({ ok: true });
   } catch (e: any) { res.status(400).json({ error: e.message }); }
 });
 

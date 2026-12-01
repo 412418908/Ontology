@@ -43,6 +43,15 @@ export class WorkflowEngine {
         errors.push(`节点 ${n.id} 缺少条件`);
       }
       if (n.type === 'llm' && !n.config?.prompt) errors.push(`节点 ${n.id} 缺少 prompt`);
+      if (n.type === 'subgraph') {
+        if (!n.config?.workflowApiName) errors.push(`节点 ${n.id} 缺少 workflowApiName`);
+        if (n.config?.workflowApiName === workflow.apiName) errors.push(`节点 ${n.id} 不能引用自身`);
+      }
+      if (n.type === 'loop') {
+        if (!['items', 'query'].includes(String(n.config?.source ?? 'items'))) errors.push(`节点 ${n.id} loop.source 非法`);
+        if (n.config?.operation === 'action' && !n.config?.actionApiName) errors.push(`节点 ${n.id} loop 缺少 actionApiName`);
+        if (n.config?.operation === 'function' && !n.config?.function) errors.push(`节点 ${n.id} loop 缺少 function`);
+      }
     }
     for (const e of g.edges) {
       if (!map.has(e.source)) errors.push(`边 ${e.id} 源节点不存在`);
@@ -173,6 +182,23 @@ export class WorkflowEngine {
     return 'false';
   }
 
+  private async runAction(
+    api: string, items: Array<Record<string, unknown>>, params: Record<string, unknown>,
+    targetObjectType: string | undefined, ctx: RunContext,
+  ): Promise<unknown> {
+    const action = await this.repo.getAction(api);
+    if (!action) throw new Error(`Action 不存在: ${api}`);
+    const ref = action.effect?.kind === 'function' ? (action.effect.ref ?? api) : api;
+    return this.sandbox.execute(ref, {
+      rule: ctx.trigger?.workflow ?? 'workflow',
+      targetObjectType,
+      alertObjectType: targetObjectType,
+      flagged: items,
+      params: params ?? {},
+      workflow: ctx.trigger,
+    });
+  }
+
   private async executeNode(node: WorkflowNode, ctx: RunContext, runs: WorkflowNodeRun[]): Promise<void> {
     const startedAt = new Date().toISOString();
     const t0 = Date.now();
@@ -182,18 +208,10 @@ export class WorkflowEngine {
       if (node.type === 'trigger') {
         output = { items: ctx.items };
       } else if (node.type === 'action') {
-        const api = String((node.config as any).actionApiName ?? '');
-        const action = await this.repo.getAction(api);
-        if (!action) throw new Error(`Action 不存在: ${api}`);
-        const ref = action.effect?.kind === 'function' ? (action.effect.ref ?? api) : api;
-        output = await this.sandbox.execute(ref, {
-          rule: ctx.trigger?.workflow ?? 'workflow',
-          targetObjectType: (node.config as any).targetObjectType,
-          alertObjectType: (node.config as any).targetObjectType,
-          flagged: ctx.items,
-          params: (node.config as any).params ?? {},
-          workflow: ctx.trigger,
-        });
+        output = await this.runAction(
+          String((node.config as any).actionApiName ?? ''), ctx.items,
+          (node.config as any).params ?? {}, (node.config as any).targetObjectType, ctx,
+        );
       } else if (node.type === 'function') {
         const fn = String((node.config as any).function ?? '');
         if (!fn) throw new Error('function 节点缺少 function');
@@ -201,6 +219,35 @@ export class WorkflowEngine {
           ...(node.config as any).params,
           workflow: ctx.trigger, items: ctx.items,
         });
+      } else if (node.type === 'subgraph') {
+        const api = String((node.config as any).workflowApiName ?? '');
+        const child = await this.workflows.get(api);
+        if (!child) throw new Error(`子流程不存在: ${api}`);
+        const childRun = await this.run(child, {
+          ...ctx.trigger,
+          items: ctx.items,
+        } as WorkflowTriggerContext);
+        if (childRun.status !== 'succeeded') throw new Error(`子流程失败: ${childRun.error ?? childRun.id}`);
+        output = { runId: childRun.id, workflow: api, nodeRuns: childRun.nodeRuns };
+      } else if (node.type === 'loop') {
+        const cfg = node.config as any;
+        let items = cfg.source === 'query'
+          ? (await this.repo.listInstances(String(cfg.objectType ?? ''), { pageSize: Math.min(Number(cfg.limit) || 100, 1000) }))
+            .data.map((d) => ({ rid: d.objectRid, ...(d.properties ?? {}) }))
+          : ctx.items;
+        if (Number(cfg.limit) > 0) items = items.slice(0, Number(cfg.limit));
+        const results: any[] = [];
+        for (const item of items) {
+          try {
+            const r = cfg.operation === 'action'
+              ? await this.runAction(String(cfg.actionApiName ?? ''), [item], cfg.params ?? {}, cfg.targetObjectType, ctx)
+              : await this.sandbox.execute(String(cfg.function ?? ''), { ...(cfg.params ?? {}), item, items: [item], workflow: ctx.trigger });
+            results.push({ rid: item.rid, status: 'succeeded', output: r });
+          } catch (e: any) {
+            results.push({ rid: item.rid, status: 'failed', error: e?.message ?? String(e) });
+          }
+        }
+        output = { iterations: items.length, results };
       } else if (node.type === 'llm') {
         const prompt = this.renderPrompt(String((node.config as any).prompt ?? ''), ctx);
         const text = await runLlm(prompt, (node.config as any).systemPrompt, (node.config as any).model);

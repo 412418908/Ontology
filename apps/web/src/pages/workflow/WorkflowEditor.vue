@@ -21,6 +21,7 @@ const selectedId = ref<string | null>(null);
 const actions = ref<any[]>([]);
 const functions = ref<any[]>([]);
 const objectTypes = ref<any[]>([]);
+const workflowList = ref<any[]>([]);
 const saving = ref(false);
 const running = ref(false);
 const runsVisible = ref(false);
@@ -28,6 +29,8 @@ const runs = ref<any[]>([]);
 const runResult = ref<any>(null);
 const runDetailVisible = ref(false);
 const runDetail = ref<any>(null);
+const versionsVisible = ref(false);
+const versions = ref<any[]>([]);
 
 const { onConnect } = useVueFlow();
 
@@ -40,6 +43,8 @@ function labelFor(data: any): string {
   if (data.type === 'function') return `函数 ${c.function ?? ''}`;
   if (data.type === 'fork') return '分支';
   if (data.type === 'llm') return 'LLM';
+  if (data.type === 'loop') return `循环 ${c.operation ?? ''}`;
+  if (data.type === 'subgraph') return `子流程 ${c.workflowApiName ?? ''}`;
   if (data.type === 'join') return '汇合';
   return data.type;
 }
@@ -63,6 +68,8 @@ function addNode(type: string) {
     : type === 'function' ? { function: functions.value[0]?.apiName ?? '' }
     : type === 'fork' ? { condition: { kind: 'property', objectType: objectTypes.value[0]?.apiName ?? '', property: '', operator: 'eq', value: '' } }
     : type === 'llm' ? { prompt: '请总结以下对象：{{items}}', systemPrompt: '你是业务分析助手，回答简洁。' }
+    : type === 'loop' ? { source: 'items', limit: 100, operation: 'action', actionApiName: actions.value[0]?.apiName ?? '' }
+    : type === 'subgraph' ? { workflowApiName: '' }
     : {};
   nodes.value.push({ id, position: { x: 80 + (count % 4) * 220, y: 80 + Math.floor(count / 4) * 140 }, label: '', data: { id, type, config } });
   syncLabel(nodes.value[nodes.value.length - 1]);
@@ -82,11 +89,12 @@ onConnect((p: any) => {
 
 async function load() {
   try {
-    const [w, acts, fns, ots] = await Promise.all([wfApi.get(apiName.value), s2actions.list(), s2functions.list(), s2.listObjectTypes()]);
+    const [w, acts, fns, ots, wfs] = await Promise.all([wfApi.get(apiName.value), s2actions.list(), s2functions.list(), s2.listObjectTypes(), wfApi.list()]);
     wf.value = w;
     actions.value = acts?.map((x: any) => ({ apiName: x.apiName, displayName: x.displayName ?? x.apiName })) ?? [];
     functions.value = fns?.map((x: any) => ({ apiName: x.apiName, displayName: x.displayName ?? x.apiName })) ?? [];
     objectTypes.value = ots ?? [];
+    workflowList.value = (wfs ?? []).filter((x: any) => x.apiName !== apiName.value);
     toFlow(w.graph);
     if (route.query.tab === 'runs') await openRuns();
   } catch (e: any) { ElMessage.error(e.message || '加载失败'); }
@@ -132,6 +140,25 @@ async function run() {
   finally { running.value = false; }
 }
 
+async function publish() {
+  try {
+    const r = await wfApi.publish(apiName.value);
+    wf.value.version = r.version?.version ?? wf.value.version;
+    wf.value.status = 'active';
+    ElMessage.success(`已发布 v${r.version?.version}`);
+  } catch (e: any) { ElMessage.error(e.message || '发布失败'); }
+}
+async function openVersions() {
+  versionsVisible.value = true;
+  try { versions.value = await wfApi.versions(apiName.value); }
+  catch (e: any) { ElMessage.error(e.message || '加载版本失败'); }
+}
+async function rollback(v: any) {
+  await wfApi.rollback(apiName.value, v.version);
+  ElMessage.success(`已回滚到 v${v.version}`);
+  versionsVisible.value = false;
+  await load();
+}
 async function toggleActive() {
   const next = wf.value?.status === 'active' ? 'draft' : 'active';
   await wfApi.update(apiName.value, { status: next });
@@ -197,6 +224,11 @@ onMounted(load);
         <el-button @click="validate">校验</el-button>
         <el-button @click="openRuns">运行历史</el-button>
         <el-button :loading="running" @click="run">手动运行</el-button>
+        <el-button @click="openVersions">版本</el-button>
+        <el-button type="success" @click="publish">发布</el-button>
+        <el-button :type="wf?.status === 'active' ? 'success' : 'info'" @click="toggleActive">
+          {{ wf?.status === 'active' ? '已启用' : '草稿' }}
+        </el-button>
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>
       </div>
     </div>
@@ -210,6 +242,8 @@ onMounted(load);
         <el-button size="small" @click="addNode('fork')">分支 Fork</el-button>
         <el-button size="small" @click="addNode('join')">汇合 Join</el-button>
         <el-button size="small" @click="addNode('llm')">AI LLM</el-button>
+        <el-button size="small" @click="addNode('loop')">循环 Loop</el-button>
+        <el-button size="small" @click="addNode('subgraph')">子流程 Subgraph</el-button>
         <div class="hint">拖拽节点；从节点边缘拖到另一个节点连线。</div>
       </aside>
 
@@ -282,6 +316,51 @@ onMounted(load);
             </el-form>
           </template>
 
+          <template v-else-if="selected.data.type === 'subgraph'">
+            <el-form label-width="90px" size="small">
+              <el-form-item label="子流程">
+                <el-select v-model="selected.data.config.workflowApiName" filterable style="width: 100%">
+                  <el-option v-for="w in workflowList" :key="w.apiName" :label="w.displayName + ' (' + w.apiName + ')'" :value="w.apiName" />
+                </el-select>
+              </el-form-item>
+            </el-form>
+          </template>
+
+          <template v-else-if="selected.data.type === 'loop'">
+            <el-form label-width="90px" size="small">
+              <el-form-item label="数据来源">
+                <el-select v-model="selected.data.config.source" style="width: 100%">
+                  <el-option label="触发对象 items" value="items" />
+                  <el-option label="查询对象类型" value="query" />
+                </el-select>
+              </el-form-item>
+              <template v-if="selected.data.config.source === 'query'">
+                <el-form-item label="对象类型">
+                  <el-select v-model="selected.data.config.objectType" filterable style="width: 100%">
+                    <el-option v-for="o in objectTypes" :key="o.apiName" :label="o.displayName + ' (' + o.apiName + ')'" :value="o.apiName" />
+                  </el-select>
+                </el-form-item>
+                <el-form-item label="最多条数"><el-input v-model.number="selected.data.config.limit" type="number" :min="1" /></el-form-item>
+              </template>
+              <el-form-item label="操作类型">
+                <el-select v-model="selected.data.config.operation" style="width: 100%">
+                  <el-option label="Action" value="action" />
+                  <el-option label="Function" value="function" />
+                </el-select>
+              </el-form-item>
+              <el-form-item v-if="selected.data.config.operation === 'action'" label="Action">
+                <el-select v-model="selected.data.config.actionApiName" filterable style="width: 100%">
+                  <el-option v-for="a in actions" :key="a.apiName" :label="a.apiName" :value="a.apiName" />
+                </el-select>
+              </el-form-item>
+              <el-form-item v-else label="Function">
+                <el-select v-model="selected.data.config.function" filterable style="width: 100%">
+                  <el-option v-for="f in functions" :key="f.apiName" :label="f.apiName" :value="f.apiName" />
+                </el-select>
+              </el-form-item>
+            </el-form>
+          </template>
+
           <template v-else-if="selected.data.type === 'llm'">
             <el-form label-width="80px" size="small">
               <el-form-item label="Prompt"><el-input v-model="selected.data.config.prompt" type="textarea" :rows="6" placeholder="可用 {{items}} / {{title}} / {{objectRid}}" /></el-form-item>
@@ -318,6 +397,20 @@ onMounted(load);
         </el-table-column>
       </el-table>
       <template #footer><el-button @click="runsVisible = false">关闭</el-button></template>
+    </el-dialog>
+
+    <el-dialog v-model="versionsVisible" title="版本历史" width="680px">
+      <el-table :data="versions" size="small" border max-height="400">
+        <el-table-column prop="version" label="版本" width="80" />
+        <el-table-column prop="displayName" label="名称" min-width="180" />
+        <el-table-column label="发布时间" width="180">
+          <template #default="{ row }">{{ row.createdAt ? new Date(row.createdAt).toLocaleString('zh-CN', { hour12: false }) : '—' }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="120">
+          <template #default="{ row }"><el-button size="small" @click="rollback(row)">回滚</el-button></template>
+        </el-table-column>
+      </el-table>
+      <template #footer><el-button @click="versionsVisible = false">关闭</el-button></template>
     </el-dialog>
 
     <el-dialog v-model="runDetailVisible" title="运行详情" width="760px">

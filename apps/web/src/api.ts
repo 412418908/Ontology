@@ -589,5 +589,8 @@ export const workflow = {
   validate: (apiName: string) => http.post<{ errors: string[] }>(`/workflows/${encodeURIComponent(apiName)}/validate`).then((r) => r.data),
   run: (apiName: string, body: any) => http.post(`/workflows/${encodeURIComponent(apiName)}/run`, body).then((r) => r.data),
   runs: (apiName: string) => http.get<any[]>(`/workflows/${encodeURIComponent(apiName)}/runs`).then((r) => r.data),
+  publish: (apiName: string) => http.post(`/workflows/${encodeURIComponent(apiName)}/publish`).then((r) => r.data),
+  versions: (apiName: string) => http.get<any[]>(`/workflows/${encodeURIComponent(apiName)}/versions`).then((r) => r.data),
+  rollback: (apiName: string, version: number) => http.post(`/workflows/${encodeURIComponent(apiName)}/versions/${version}/rollback`).then((r) => r.data),
   runDetail: (id: string) => http.get<any>(`/workflow-runs/${encodeURIComponent(id)}`).then((r) => r.data),
 };

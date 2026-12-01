@@ -1,5 +1,5 @@
 import { Pool } from 'pg';
-import type { WorkflowDefinition, WorkflowRun, WorkflowGraph } from './types';
+import type { WorkflowDefinition, WorkflowRun, WorkflowGraph, WorkflowVersion } from './types';
 
 function rowToWorkflow(r: any): WorkflowDefinition {
   return {
@@ -74,6 +74,45 @@ export class WorkflowRepository {
 
   async delete(apiName: string): Promise<void> {
     await this.pool.query(`DELETE FROM workflow WHERE api_name=$1`, [apiName]);
+  }
+
+  async publish(apiName: string): Promise<WorkflowVersion> {
+    const wf = await this.get(apiName);
+    if (!wf) throw new Error('workflow 不存在');
+    const next = (wf.version ?? 1) + 1;
+    const id = `${apiName}:v${next}`;
+    await this.pool.query(
+      `INSERT INTO workflow_version (id, workflow_api_name, version, display_name, graph)
+       VALUES ($1,$2,$3,$4,$5)`,
+      [id, apiName, next, wf.displayName, JSON.stringify(wf.graph)],
+    );
+    await this.pool.query(
+      `UPDATE workflow SET version=$2, status='active', updated_at=now() WHERE api_name=$1`,
+      [apiName, next],
+    );
+    return { id, workflowApiName: apiName, version: next, displayName: wf.displayName, graph: wf.graph, createdAt: new Date().toISOString() };
+  }
+
+  async listVersions(apiName: string): Promise<WorkflowVersion[]> {
+    const { rows } = await this.pool.query(
+      `SELECT * FROM workflow_version WHERE workflow_api_name=$1 ORDER BY version DESC`, [apiName],
+    );
+    return rows.map((r: any) => ({
+      id: r.id, workflowApiName: r.workflow_api_name, version: r.version,
+      displayName: r.display_name ?? undefined, graph: r.graph, createdAt: r.created_at,
+    }));
+  }
+
+  async rollback(apiName: string, version: number): Promise<void> {
+    const { rows } = await this.pool.query(
+      `SELECT * FROM workflow_version WHERE workflow_api_name=$1 AND version=$2`, [apiName, version],
+    );
+    const v = rows[0];
+    if (!v) throw new Error('版本不存在');
+    await this.pool.query(
+      `UPDATE workflow SET graph=$2, version=$3, status='draft', updated_at=now() WHERE api_name=$1`,
+      [apiName, JSON.stringify(v.graph), version],
+    );
   }
 
   async createRun(run: WorkflowRun): Promise<void> {
