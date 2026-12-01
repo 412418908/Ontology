@@ -11,6 +11,7 @@ import { WorkflowRepository } from './repository';
 interface RunContext {
   trigger: Record<string, unknown>;
   items: Array<Record<string, unknown>>;
+  vars?: Record<string, unknown>;
   last?: unknown;
   outputs: Record<string, unknown>;
 }
@@ -90,7 +91,7 @@ export class WorkflowEngine {
     const started = Date.now();
     try {
       const items = await this.resolveItems(input);
-      const ctx: RunContext = { trigger: { ...input, items }, items, outputs: {} };
+      const ctx: RunContext = { trigger: { ...input, items }, items, vars: (input.vars as Record<string, unknown>) ?? {}, outputs: {} };
       const trigger = workflow.graph.nodes.find((n) => n.type === 'trigger')!;
       const result = await this.executePath(workflow.graph, trigger.id, ctx, run.nodeRuns, workflow, stack);
       run.nodeRuns = result.ctx ? run.nodeRuns : run.nodeRuns;
@@ -157,12 +158,40 @@ export class WorkflowEngine {
     return { ctx };
   }
 
-  private renderPrompt(template: string, ctx: RunContext): string {
-    const first = (ctx.items[0] ?? {}) as Record<string, unknown>;
-    return template
-      .replace(/\{\{\s*items\s*\}\}/g, JSON.stringify(ctx.items))
-      .replace(/\{\{\s*objectRid\s*\}\}/g, String(ctx.trigger.objectRid ?? ''))
-      .replace(/\{\{\s*title\s*\}\}/g, String(first.title ?? first.name ?? ''));
+  private lookup(path: string, ctx: RunContext, item?: Record<string, unknown>): unknown {
+    const parts = path.split('.').filter(Boolean);
+    let cur: any;
+    switch (parts.shift()) {
+      case 'trigger': cur = ctx.trigger; break;
+      case 'items': cur = ctx.items; break;
+      case 'last': cur = ctx.last; break;
+      case 'outputs': cur = ctx.outputs; break;
+      case 'vars': cur = ctx.vars; break;
+      case 'item': cur = item; break;
+      default: return undefined;
+    }
+    for (const p of parts) cur = cur?.[p];
+    return cur;
+  }
+
+  private resolveString(template: string, ctx: RunContext, item?: Record<string, unknown>): unknown {
+    const full = template.match(/^\{\{\s*([\w.]+)\s*\}\}$/);
+    if (full) return this.lookup(full[1], ctx, item);
+    return template.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_m, path) => {
+      const v = this.lookup(path, ctx, item);
+      return v === undefined || v === null ? '' : (typeof v === 'object' ? JSON.stringify(v) : String(v));
+    });
+  }
+
+  private resolveValue(value: unknown, ctx: RunContext, item?: Record<string, unknown>): unknown {
+    if (typeof value === 'string') return this.resolveString(value, ctx, item);
+    if (Array.isArray(value)) return value.map((v) => this.resolveValue(v, ctx, item));
+    if (value && typeof value === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value)) out[k] = this.resolveValue(v, ctx, item);
+      return out;
+    }
+    return value;
   }
 
   private async chooseBranch(node: WorkflowNode, ctx: RunContext): Promise<'true' | 'false'> {
@@ -213,13 +242,14 @@ export class WorkflowEngine {
       } else if (node.type === 'action') {
         output = await this.runAction(
           String((node.config as any).actionApiName ?? ''), ctx.items,
-          (node.config as any).params ?? {}, (node.config as any).targetObjectType, ctx,
+          this.resolveValue((node.config as any).params ?? {}, ctx) as Record<string, unknown>,
+          (node.config as any).targetObjectType, ctx,
         );
       } else if (node.type === 'function') {
         const fn = String((node.config as any).function ?? '');
         if (!fn) throw new Error('function 节点缺少 function');
         output = await this.sandbox.execute(fn, {
-          ...(node.config as any).params,
+          ...(this.resolveValue((node.config as any).params ?? {}, ctx) as Record<string, unknown>),
           workflow: ctx.trigger, items: ctx.items,
         });
       } else if (node.type === 'subgraph') {
@@ -244,7 +274,10 @@ export class WorkflowEngine {
           try {
             let r: unknown;
             if (cfg.operation === 'action') {
-              r = await this.runAction(String(cfg.actionApiName ?? ''), [item], cfg.params ?? {}, cfg.targetObjectType, ctx);
+              r = await this.runAction(
+                String(cfg.actionApiName ?? ''), [item],
+                this.resolveValue(cfg.params ?? {}, ctx, item) as Record<string, unknown>, cfg.targetObjectType, ctx,
+              );
             } else if (cfg.operation === 'subgraph') {
               const child = (await this.workflows.getPublished(String(cfg.workflowApiName))) ?? (await this.workflows.get(String(cfg.workflowApiName)));
               if (!child) throw new Error(`子流程不存在: ${cfg.workflowApiName}`);
@@ -252,7 +285,10 @@ export class WorkflowEngine {
               if (childRun.status !== 'succeeded') throw new Error(`子流程失败: ${childRun.error ?? childRun.id}`);
               r = { runId: childRun.id, workflow: cfg.workflowApiName };
             } else {
-              r = await this.sandbox.execute(String(cfg.function ?? ''), { ...(cfg.params ?? {}), item, items: [item], workflow: ctx.trigger });
+              r = await this.sandbox.execute(String(cfg.function ?? ''), {
+                ...(this.resolveValue(cfg.params ?? {}, ctx, item) as Record<string, unknown>),
+                item, items: [item], workflow: ctx.trigger,
+              });
             }
             results.push({ rid: item.rid, status: 'succeeded', output: r });
           } catch (e: any) {
@@ -261,8 +297,8 @@ export class WorkflowEngine {
         }
         output = { iterations: items.length, results };
       } else if (node.type === 'llm') {
-        const prompt = this.renderPrompt(String((node.config as any).prompt ?? ''), ctx);
-        const text = await runLlm(prompt, (node.config as any).systemPrompt, (node.config as any).model);
+        const prompt = String(this.resolveValue(String((node.config as any).prompt ?? ''), ctx));
+        const text = await runLlm(prompt, String(this.resolveValue((node.config as any).systemPrompt ?? '', ctx)), (node.config as any).model);
         output = { text };
       } else if (node.type === 'join') {
         output = { joined: true };

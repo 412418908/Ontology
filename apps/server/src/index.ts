@@ -3133,6 +3133,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     // bootstrapEnterpriseBiz();
     // 规则调度器独立启动：有启用规则才跑（告警等自动化依赖它）
     startRuleSchedulerIfNeeded();
+    void getWorkflowRuntime().then((rt) => rt.start()).catch((e: any) => console.error('[workflow] 调度器启动失败:', e.message));
   });
 }
 

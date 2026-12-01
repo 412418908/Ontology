@@ -225,6 +225,17 @@ async function openRuns() {
   catch (e: any) { ElMessage.error(e.message || '加载历史失败'); }
 }
 
+function setNodeParams(node: any, text: string) {
+  if (!node) return;
+  try {
+    const v = JSON.parse(text || '{}');
+    node.data.config.params = v && typeof v === 'object' ? v : {};
+  } catch { /* 保留旧值 */ }
+}
+function nodeParamsText(node: any): string {
+  return JSON.stringify(node?.data?.config?.params ?? {}, null, 2);
+}
+
 function deleteSelected() {
   if (!selected.value) return;
   edges.value = edges.value.filter((e) => e.source !== selectedId.value && e.target !== selectedId.value);
@@ -294,13 +305,28 @@ onMounted(load);
                 <el-select v-model="selected.data.config.kind" style="width: 100%">
                   <el-option label="手动" value="manual" />
                   <el-option label="对象事件" value="event" />
+                  <el-option label="定时" value="schedule" />
                 </el-select>
               </el-form-item>
-              <el-form-item label="对象类型">
+              <el-form-item v-if="selected.data.config.kind === 'event'" label="对象类型">
                 <el-select v-model="selected.data.config.objectType" filterable style="width: 100%">
                   <el-option v-for="o in objectTypes" :key="o.apiName" :label="o.displayName + ' (' + o.apiName + ')'" :value="o.apiName" />
                 </el-select>
               </el-form-item>
+              <template v-if="selected.data.config.kind === 'schedule'">
+                <el-form-item label="调度方式">
+                  <el-select v-model="selected.data.config.mode" style="width: 100%">
+                    <el-option label="固定间隔" value="interval" />
+                    <el-option label="Cron" value="cron" />
+                  </el-select>
+                </el-form-item>
+                <el-form-item v-if="selected.data.config.mode === 'cron'" label="Cron">
+                  <el-input v-model="selected.data.config.cron" placeholder="0 9 * * 1-5" />
+                </el-form-item>
+                <el-form-item v-else label="间隔(秒)">
+                  <el-input v-model.number="selected.data.config.intervalSeconds" type="number" :min="5" />
+                </el-form-item>
+              </template>
               <template v-if="selected.data.config.kind === 'event'">
                 <el-form-item label="变更类型">
                   <el-select v-model="selected.data.config.changeTypes" multiple style="width: 100%">
@@ -326,6 +352,10 @@ onMounted(load);
               <el-form-item label="落点类型">
                 <el-input v-model="selected.data.config.targetObjectType" placeholder="可选" />
               </el-form-item>
+              <el-form-item label="参数 JSON">
+                <el-input :model-value="nodeParamsText(selected)" type="textarea" :rows="5" placeholder='{"key":"{{trigger.objectRid}}"}' @update:model-value="(v:string)=>setNodeParams(selected,v)" />
+              </el-form-item>
+              <div class="hint" v-pre>可用变量：{{trigger.objectRid}}、{{items}}、{{last}}、{{outputs.nodeId.text}}</div>
             </el-form>
           </template>
 
@@ -335,6 +365,9 @@ onMounted(load);
                 <el-select v-model="selected.data.config.function" filterable style="width: 100%">
                   <el-option v-for="f in functions" :key="f.apiName" :label="f.displayName + ' (' + f.apiName + ')'" :value="f.apiName" />
                 </el-select>
+              </el-form-item>
+              <el-form-item label="参数 JSON">
+                <el-input :model-value="nodeParamsText(selected)" type="textarea" :rows="5" placeholder='{"key":"{{trigger.objectRid}}"}' @update:model-value="(v:string)=>setNodeParams(selected,v)" />
               </el-form-item>
             </el-form>
           </template>
@@ -386,6 +419,9 @@ onMounted(load);
                 <el-select v-model="selected.data.config.workflowApiName" filterable style="width: 100%">
                   <el-option v-for="w in workflowList" :key="w.apiName" :label="w.displayName + ' (' + w.apiName + ')'" :value="w.apiName" />
                 </el-select>
+              </el-form-item>
+              <el-form-item v-if="selected.data.config.operation !== 'subgraph'" label="参数 JSON">
+                <el-input :model-value="nodeParamsText(selected)" type="textarea" :rows="4" placeholder='{"key":"{{item.id}}"}' @update:model-value="(v:string)=>setNodeParams(selected,v)" />
               </el-form-item>
             </el-form>
           </template>
