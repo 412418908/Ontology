@@ -1,6 +1,6 @@
 import type { RuleCondition } from '@ontology/ontology-core';
 
-export type WorkflowNodeType = 'trigger' | 'action' | 'function' | 'fork' | 'join';
+export type WorkflowNodeType = 'trigger' | 'action' | 'function' | 'fork' | 'join' | 'llm';
 export type WorkflowStatus = 'draft' | 'active';
 
 export interface WorkflowNode {
@@ -79,4 +79,10 @@ export interface ActionNodeConfig {
 export interface FunctionNodeConfig {
   function: string;
   params?: Record<string, unknown>;
+}
+
+export interface LlmNodeConfig {
+  prompt: string;
+  systemPrompt?: string;
+  model?: string;
 }

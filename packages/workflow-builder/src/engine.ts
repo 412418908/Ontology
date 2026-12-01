@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { evaluateRuleCondition } from '@ontology/ontology-core';
+import { runLlm } from './llm';
 import type { MetadataRepository, FunctionSandbox } from '@ontology/ontology-core';
 import type {
   WorkflowDefinition, WorkflowGraph, WorkflowNode, WorkflowNodeRun, WorkflowRun,
@@ -41,6 +42,7 @@ export class WorkflowEngine {
       if (n.type === 'fork' && !n.config?.condition && !n.config?.conditionFunction) {
         errors.push(`节点 ${n.id} 缺少条件`);
       }
+      if (n.type === 'llm' && !n.config?.prompt) errors.push(`节点 ${n.id} 缺少 prompt`);
     }
     for (const e of g.edges) {
       if (!map.has(e.source)) errors.push(`边 ${e.id} 源节点不存在`);
@@ -143,6 +145,14 @@ export class WorkflowEngine {
     return { ctx };
   }
 
+  private renderPrompt(template: string, ctx: RunContext): string {
+    const first = (ctx.items[0] ?? {}) as Record<string, unknown>;
+    return template
+      .replace(/\{\{\s*items\s*\}\}/g, JSON.stringify(ctx.items))
+      .replace(/\{\{\s*objectRid\s*\}\}/g, String(ctx.trigger.objectRid ?? ''))
+      .replace(/\{\{\s*title\s*\}\}/g, String(first.title ?? first.name ?? ''));
+  }
+
   private async chooseBranch(node: WorkflowNode, ctx: RunContext): Promise<'true' | 'false'> {
     const config = node.config as any;
     if (config.condition) {
@@ -191,6 +201,10 @@ export class WorkflowEngine {
           ...(node.config as any).params,
           workflow: ctx.trigger, items: ctx.items,
         });
+      } else if (node.type === 'llm') {
+        const prompt = this.renderPrompt(String((node.config as any).prompt ?? ''), ctx);
+        const text = await runLlm(prompt, (node.config as any).systemPrompt, (node.config as any).model);
+        output = { text };
       } else if (node.type === 'join') {
         output = { joined: true };
       } else if (node.type === 'fork') {

@@ -39,6 +39,7 @@ function labelFor(data: any): string {
   if (data.type === 'action') return `动作 ${c.actionApiName ?? ''}`;
   if (data.type === 'function') return `函数 ${c.function ?? ''}`;
   if (data.type === 'fork') return '分支';
+  if (data.type === 'llm') return 'LLM';
   if (data.type === 'join') return '汇合';
   return data.type;
 }
@@ -61,6 +62,7 @@ function addNode(type: string) {
     : type === 'action' ? { actionApiName: actions.value[0]?.apiName ?? '' }
     : type === 'function' ? { function: functions.value[0]?.apiName ?? '' }
     : type === 'fork' ? { condition: { kind: 'property', objectType: objectTypes.value[0]?.apiName ?? '', property: '', operator: 'eq', value: '' } }
+    : type === 'llm' ? { prompt: '请总结以下对象：{{items}}', systemPrompt: '你是业务分析助手，回答简洁。' }
     : {};
   nodes.value.push({ id, position: { x: 80 + (count % 4) * 220, y: 80 + Math.floor(count / 4) * 140 }, label: '', data: { id, type, config } });
   syncLabel(nodes.value[nodes.value.length - 1]);
@@ -207,6 +209,7 @@ onMounted(load);
         <el-button size="small" @click="addNode('function')">函数 Function</el-button>
         <el-button size="small" @click="addNode('fork')">分支 Fork</el-button>
         <el-button size="small" @click="addNode('join')">汇合 Join</el-button>
+        <el-button size="small" @click="addNode('llm')">AI LLM</el-button>
         <div class="hint">拖拽节点；从节点边缘拖到另一个节点连线。</div>
       </aside>
 
@@ -276,6 +279,14 @@ onMounted(load);
                   <el-option v-for="f in functions" :key="f.apiName" :label="f.displayName + ' (' + f.apiName + ')'" :value="f.apiName" />
                 </el-select>
               </el-form-item>
+            </el-form>
+          </template>
+
+          <template v-else-if="selected.data.type === 'llm'">
+            <el-form label-width="80px" size="small">
+              <el-form-item label="Prompt"><el-input v-model="selected.data.config.prompt" type="textarea" :rows="6" placeholder="可用 {{items}} / {{title}} / {{objectRid}}" /></el-form-item>
+              <el-form-item label="System"><el-input v-model="selected.data.config.systemPrompt" type="textarea" :rows="3" /></el-form-item>
+              <el-form-item label="模型"><el-input v-model="selected.data.config.model" placeholder="默认本地 provider" /></el-form-item>
             </el-form>
           </template>
 
