@@ -4,7 +4,7 @@ import express from 'express';
 import { Pool } from 'pg';
 import { PostgresMetadataRepository, TypeScriptFunctionSandbox, onObjectWrite, ensureRid, evaluateRuleCondition, isCronExpression } from '@ontology/ontology-core';
 import { EmergencyService } from '@ontology/emergency-response';
-import { WorkflowRepository, WorkflowEngine } from '@ontology/workflow-builder';
+import { WorkflowRepository, WorkflowEngine, WorkflowRuntime } from '@ontology/workflow-builder';
 import type { OntologyFunction, ActionType, AutomationRule } from '@ontology/ontology-core';
 import { PostgresMappingStore, MappingService } from '@ontology/data-integration';
 import {
@@ -52,6 +52,17 @@ async function getSandbox(): Promise<TypeScriptFunctionSandbox> {
 }
 
 let ruleScheduler: import('@ontology/ontology-core').RuleScheduler | null = null;
+let workflowRuntime: WorkflowRuntime | null = null;
+const workflowRepoForRuntime = new WorkflowRepository(pool);
+
+async function getWorkflowRuntime(): Promise<WorkflowRuntime> {
+  if (!workflowRuntime) {
+    const sb = await getSandbox();
+    const engine = new WorkflowEngine(repo, workflowRepoForRuntime, sb);
+    workflowRuntime = new WorkflowRuntime(repo, workflowRepoForRuntime, engine);
+  }
+  return workflowRuntime;
+}
 
 // ---------- 对象写入事件 → 事件触发规则（按 Automation 配置调度） ----------
 // 去抖/批量策略由每条 Automation 的 trigger 配置决定（debounceMs / batchMode）。
@@ -60,6 +71,9 @@ onObjectWrite((e) => {
   void ruleScheduler.dispatchObjectWrite(e.objectType, e.objectRid, e.patch, e.chain, {
     changeType: e.changeType, beforePatch: e.beforePatch, afterPatch: e.afterPatch,
   }).catch((err: any) => console.error('[scheduler] 事件调度失败:', err.message));
+  void getWorkflowRuntime().then((rt) => rt.dispatchObjectWrite({
+    objectType: e.objectType, objectRid: e.objectRid, patch: e.patch, changeType: e.changeType,
+  })).catch((err: any) => console.error('[workflow] 事件分发失败:', err.message));
 });
 
 // ---------- 数据重新灌入（S1/S2/S3 bootstrap 的可复用实现） ----------
@@ -2801,7 +2815,7 @@ const TOOL_FORMAT_HINT = `
 `;
 
 // ---------- Workflow Builder API ----------
-const workflowRepo = new WorkflowRepository(pool);
+const workflowRepo = workflowRepoForRuntime;
 
 async function validateWorkflowRefs(graph: any): Promise<string[]> {
   const errors: string[] = [];

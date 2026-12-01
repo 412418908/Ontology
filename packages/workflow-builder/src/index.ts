@@ -4,3 +4,5 @@ export type {
   WorkflowDefinition, WorkflowGraph, WorkflowNode, WorkflowEdge,
   WorkflowRun, WorkflowNodeRun, WorkflowNodeType, WorkflowTriggerContext,
 } from './types';
+export { WorkflowRuntime } from './runtime';
+export type { WorkflowObjectEvent } from './runtime';

@@ -128,6 +128,12 @@ async function run() {
   finally { running.value = false; }
 }
 
+async function toggleActive() {
+  const next = wf.value?.status === 'active' ? 'draft' : 'active';
+  await wfApi.update(apiName.value, { status: next });
+  wf.value.status = next;
+  ElMessage.success(next === 'active' ? '已启用事件触发' : '已停用');
+}
 async function openRuns() {
   runsVisible.value = true;
   try { runs.value = await wfApi.runs(apiName.value); }
@@ -194,6 +200,7 @@ onMounted(load);
               <el-form-item label="触发方式">
                 <el-select v-model="selected.data.config.kind" style="width: 100%">
                   <el-option label="手动" value="manual" />
+                  <el-option label="对象事件" value="event" />
                 </el-select>
               </el-form-item>
               <el-form-item label="对象类型">
@@ -201,6 +208,18 @@ onMounted(load);
                   <el-option v-for="o in objectTypes" :key="o.apiName" :label="o.displayName + ' (' + o.apiName + ')'" :value="o.apiName" />
                 </el-select>
               </el-form-item>
+              <template v-if="selected.data.config.kind === 'event'">
+                <el-form-item label="变更类型">
+                  <el-select v-model="selected.data.config.changeTypes" multiple style="width: 100%">
+                    <el-option label="created" value="created" />
+                    <el-option label="updated" value="updated" />
+                    <el-option label="deleted" value="deleted" />
+                  </el-select>
+                </el-form-item>
+                <el-form-item label="去抖(ms)">
+                  <el-input v-model.number="selected.data.config.debounceMs" type="number" :min="0" />
+                </el-form-item>
+              </template>
             </el-form>
           </template>
 
