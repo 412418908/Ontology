@@ -4,6 +4,7 @@
 // 既可作为 CLI 运行（npm run bootstrap），也可被 apps/server 在启动时调用。
 import { Pool } from 'pg';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { pathToFileURL } from 'node:url';
 import { PostgresMetadataRepository, rid as mkRid } from '@ontology/ontology-core';
 import {
   PostgresMappingStore,
@@ -184,6 +185,7 @@ export async function seedEmployeeInstances(repo: PostgresMetadataRepository): P
       'Employee',
       rid,
       {
+        id: r.id,
         empCode: r.emp_code,
         name: r.name,
         gender: r.gender,
@@ -698,6 +700,19 @@ export async function registerDbFunctions(repo: PostgresMetadataRepository, sand
   }
 }
 
+// 条件函数执行包装：仅对声明 kind='query' 的函数做只读隔离；
+// edit 类条件函数（如 evaluateDimissionRisk 回写风险分到 Employee）允许写对象。
+export function makeExecuteCondition(
+  repo: PostgresMetadataRepository,
+  sandbox: TypeScriptFunctionSandbox,
+): (name: string, args: Record<string, unknown>) => Promise<unknown> {
+  return async (name, args) => {
+    const fn = await repo.getFunction(name);
+    if (fn?.kind === 'query') return runWithReadOnly(() => sandbox.execute(name, args));
+    return sandbox.execute(name, args);
+  };
+}
+
 // 启动后台规则调度器（按通用 rule 表的 trigger 执行可配置 Function 与 Action）
 // 触发器支持 schedule（周期轮询）与 event（对象写入事件）。规则语义是通用的「满足条件→执行动作」。
 export async function startScheduler(repo: PostgresMetadataRepository, tickMs = 10_000): Promise<RuleScheduler> {
@@ -706,8 +721,7 @@ export async function startScheduler(repo: PostgresMetadataRepository, tickMs = 
   await registerDbFunctions(repo, sandbox);
   const scheduler = new RuleScheduler(repo, sandbox, {
     tickMs,
-    // 条件函数只读隔离（query 语义）：防止规则条件在后台写对象
-    executeCondition: (name, args) => runWithReadOnly(() => sandbox.execute(name, args)),
+    executeCondition: makeExecuteCondition(repo, sandbox),
   });
   scheduler.start();
   return scheduler;
@@ -731,7 +745,9 @@ async function main() {
   await pool.end();
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// CLI 入口判定须用 pathToFileURL 归一化（Windows 下 argv[1] 是反斜杠路径，
+// 直接拼 file:// 永不相等，导致 npm run bootstrap 静默跳过）
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((e) => {
     console.error('引导失败:', e);
     process.exit(1);

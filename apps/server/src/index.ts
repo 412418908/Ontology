@@ -1,6 +1,7 @@
 // apps/server — 真实 S1/S2 API 聚合层
 // 连接 ontology 元数据库，暴露 REST 端点供前端消费。
 import express from 'express';
+import { pathToFileURL } from 'node:url';
 import { Pool } from 'pg';
 import { PostgresMetadataRepository, TypeScriptFunctionSandbox, onObjectWrite, ensureRid, evaluateRuleCondition, isCronExpression } from '@ontology/ontology-core';
 import { EmergencyService } from '@ontology/emergency-response';
@@ -21,6 +22,7 @@ import {
   buildSandbox,
   registerDbFunctions,
   runWithReadOnly,
+  makeExecuteCondition,
 } from '@ontology/enterprise-biz';
 import { RuleScheduler } from '@ontology/ontology-core';
 import { AIPAgent, trimHistory, estimateTokens, buildAgentTools } from '@ontology/ai-orchestration';
@@ -741,7 +743,7 @@ app.post('/api/s2/automations/:apiName/run', async (req, res) => {
       const sb = await getSandbox();
       scheduler = new RuleScheduler(repo, sb, {
         tickMs: 999_999_999,
-        executeCondition: (name, args) => runWithReadOnly(() => sb.execute(name, args)),
+        executeCondition: makeExecuteCondition(repo, sb),
       });
     }
     const result = await scheduler.evaluateRule(rule, Date.now(), {}, { force: true });
@@ -788,7 +790,7 @@ app.post('/api/s2/rules/run', async (_req, res) => {
       const sb = await getSandbox();
       scheduler = new RuleScheduler(repo, sb, {
         tickMs: 999_999_999,
-        executeCondition: (name, args) => runWithReadOnly(() => sb.execute(name, args)),
+        executeCondition: makeExecuteCondition(repo, sb),
       });
     }
     const result = await scheduler.runAll();
@@ -1762,7 +1764,7 @@ const agentRuntime: AgentRuntime = {
       const sb = await getSandbox();
       scheduler = new RuleScheduler(repo, sb, {
         tickMs: 999_999_999,
-        executeCondition: (name, args) => runWithReadOnly(() => sb.execute(name, args)),
+        executeCondition: makeExecuteCondition(repo, sb),
       });
     }
     return scheduler.runAll();
@@ -3125,7 +3127,9 @@ function finalizeAgentConfig(cfg: AIPAgentConfig): AIPAgentConfig {
   return { ...cfg, systemPrompt: `${base}\n${MODELING_PROMPT}` };
 }
 // 仅当作为入口直接运行时才监听端口；被测试 import 时不自动启动，避免 EADDRINUSE。
-if (import.meta.url === `file://${process.argv[1]}`) {
+// 入口判定须用 pathToFileURL 归一化（Windows 下 argv[1] 是反斜杠路径，直接拼 file:// 永不相等，
+// 否则服务不监听端口并静默退出）
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   app.listen(PORT, () => {
     console.log(`[ontology-server] S1/S2 API on :${PORT}`);
     // 自动 bootstrap 已按要求关闭（2026-11-23）：重启不再自动灌 S1/S2/S3 业务数据。
@@ -3137,7 +3141,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   });
 }
 
-// 优雅关闭
+// 优雅关闭：先停调度器（避免在途 tick 继续使用已关闭的连接池），再关池
 process.on('SIGINT', () => {
+  ruleScheduler?.stop();
   pool.end().then(() => process.exit(0));
 });

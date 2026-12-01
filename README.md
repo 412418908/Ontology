@@ -111,9 +111,18 @@ CREATE DATABASE enterprise_biz;
 npm install        # workspaces 一并安装
 ```
 
-### 3. 初始化元数据表
+### 3. 初始化数据库（一键，推荐）
 ```bash
-# 建 ontology 库的 S1/S2/AIP 元数据与实例表
+node scripts/init-database.mjs --yes
+```
+自动完成：建库（`ontology` / `enterprise_biz`）→ ontology-core + workflow-builder 建表 → enterprise_biz schema + 种子数据 → 扩展域 220 张表（每表 210 行）→ bootstrap（S1 接入 + S2 建模 + S3 全量下推）→ 应急响应演示数据（案件 ER-2026-001）→ 自动验证并打印汇总。
+- `--skip-data`：只建库建表，不灌数据；`--skip-emergency`：跳过应急演示数据
+- 连接凭据默认 `127.0.0.1:5432 postgres`，可用 `PGHOST / PGPORT / PGUSER / PGPASSWORD` 覆盖；可重复执行（幂等重建）
+- 设计说明见 [docs/DB-INIT-DESIGN.md](docs/DB-INIT-DESIGN.md)
+
+手动方式（备选）：
+```bash
+# 建 ontology 库的 S1/S2/AIP 元数据与实例表（含 Automation 四表）
 DATABASE_URL="postgresql://<user>:<pass>@localhost:5432/ontology" npm run db:init
 # 建 workflow 三张表（workflow / workflow_run / workflow_version）
 psql "postgresql://<user>:<pass>@localhost:5432/ontology" -f packages/workflow-builder/sql/schema.sql
@@ -123,11 +132,10 @@ Windows PowerShell 等价写法：
 $env:DATABASE_URL="postgresql://<user>:<pass>@localhost:5432/ontology"; npm run db:init
 psql $env:DATABASE_URL -f packages/workflow-builder/sql/schema.sql
 ```
-> ⚠️ 已知缺口：Automation 相关表（`automation` / `automation_run` / `automation_staged_effect` / `notification`）目前**没有入库 DDL**（`docs/AUTOMATION-DESIGN.md` §5 的版本已过时），新环境需从既有库导出补齐。
 
 ### 4. 灌业务数据（按需）
 ```bash
-npm run bootstrap         # packages/enterprise-biz CLI：S1 接入 + S2 建模 + S3 全量下推
+npm run bootstrap -w @ontology/enterprise-biz   # S1 接入 + S2 建模 + S3 全量下推
 npm run seed:emergency    # 应急响应：本体定义 + 自动化规则 + 演示数据（含在办案件 ER-2026-001）
 # 后端运行中也可调 POST /api/admin/reingest 全量重建（S1+S2+S3）
 ```
@@ -200,7 +208,6 @@ MCP_URL=http://127.0.0.1:4000/mcp [MCP_TOKEN=xxx] node mcp-stdio.mjs   # stdio �
 ## 已知边界与后续方向
 
 - **实例下推为命令式全量覆盖**：当前 `seed*` 函数每次 `clear + 重插`，源库单条变更需整表重推（未做增量 upsert / 调度解耦）。后续拟向 Palantir Foundry Sync 模式靠拢：增量 upsert（基于 RID）+ 可手动/定时触发 API + source 列→属性映射配置化。
-- **Automation 表 DDL 未入库**：`automation` / `automation_run` / `automation_staged_effect` / `notification` 的建表语句未进入 `sql/` 目录（设计文档 §5 已过时），新环境部署需补齐。
 - **S6 权限未实现**：RBAC / 对象级授权仅为文档契约；AIP/MCP 工具调用暂无审计表与风险分级（见 BACKLOG B9–B13）。
 - **MCP 安全**：工具集含管理类能力（create_rule / delete_instance 等），暴露前应设置 `MCP_TOKEN` 并用 `MCP_TOOL_GROUPS` 收敛为只读组（见 docs/MCP.md）。
 - **前端业务域归类**：当前 Ontology Manager 按原语类型（对象/关系/函数/动作/规则）分页浏览，尚无「按业务域聚合视图」（对标 Palantir Object type groups）。此能力待设计。

@@ -3,6 +3,19 @@
 -- 执行：psql "$DATABASE_URL" -f packages/ontology-core/sql/schema.sql
 -- 说明：测试可重复执行（先 DROP）。生产应改为迁移脚本（如 drizzle/prisma）。
 
+-- automation 四表须先删（automation 外键指向 action_type；CASCADE 下顺序不敏感，按依赖列出）
+DROP TABLE IF EXISTS notification CASCADE;
+DROP TABLE IF EXISTS automation_staged_effect CASCADE;
+DROP TABLE IF EXISTS automation_run CASCADE;
+DROP TABLE IF EXISTS automation CASCADE;
+DROP TABLE IF EXISTS shared_property CASCADE;
+DROP TABLE IF EXISTS validation_issue CASCADE;
+DROP TABLE IF EXISTS value_type CASCADE;
+DROP TABLE IF EXISTS aip_message CASCADE;
+DROP TABLE IF EXISTS aip_conversation CASCADE;
+DROP TABLE IF EXISTS aip_agent CASCADE;
+DROP TABLE IF EXISTS aip_model CASCADE;
+DROP TABLE IF EXISTS aip_provider CASCADE;
 DROP TABLE IF EXISTS interface_method_impl CASCADE;
 DROP TABLE IF EXISTS object_interface CASCADE;
 DROP TABLE IF EXISTS object_write CASCADE;
@@ -14,6 +27,21 @@ DROP TABLE IF EXISTS link_type CASCADE;
 DROP TABLE IF EXISTS object_mapping CASCADE;
 DROP TABLE IF EXISTS source_connection CASCADE;
 DROP TABLE IF EXISTS object_type CASCADE;
+
+-- ---------- S1 数据源连接（须先于 object_type 建表：对象类型内嵌 source_connection 外键） ----------
+
+CREATE TABLE source_connection (
+  id              TEXT PRIMARY KEY,
+  display_name    TEXT NOT NULL,
+  kind            TEXT NOT NULL CHECK (kind IN ('database','warehouse','api','file')),
+  read_only       BOOLEAN NOT NULL DEFAULT TRUE,   -- 强制只读
+  connection_meta JSONB NOT NULL,
+  secret_ref      TEXT NOT NULL,                   -- 指向密钥库，非明文
+  status          TEXT NOT NULL CHECK (status IN ('connected','error','pending')),
+  icon            TEXT,                            -- 数据源图标标识，可空
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 
 -- ---------- S2 元数据（图拓扑） ----------
 
@@ -28,6 +56,7 @@ CREATE TABLE object_type (
   source_table         TEXT,
   -- 父子明细映射（主表 + 明细表纵向关联）：明细行按外键聚合为数组/计数属性挂到主对象。
   child_table_mappings JSONB,                               -- ChildTableMapping[]，无则 NULL
+  title_property       TEXT,                                -- 标题属性 api_name（列表/详情主显示字段），无则 NULL
   explore_config       JSONB NOT NULL DEFAULT '{}'::jsonb,  -- 探索页配置: { charts: string[] } 每对象类型一套独立图表
   version              INT NOT NULL,
   created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -166,21 +195,69 @@ CREATE TABLE action_type (
   display_name     TEXT NOT NULL,
   parameters       JSONB NOT NULL,
   validation_rules JSONB NOT NULL,
+  preconditions    JSONB NOT NULL DEFAULT '[]'::jsonb,
   effect           JSONB NOT NULL,
   version          INT NOT NULL
 );
 
--- ---------- 告警规则（后台定时任务；条件命中后由 Action 生成告警对象） ----------
-CREATE TABLE alert_rule (
-  api_name          TEXT PRIMARY KEY,
-  display_name      TEXT NOT NULL,
-  enabled           BOOLEAN NOT NULL DEFAULT TRUE,
-  interval_seconds  INT NOT NULL DEFAULT 60,
-  function_api_name TEXT NOT NULL REFERENCES ontology_function(api_name),
-  action_api_name   TEXT NOT NULL REFERENCES action_type(api_name),
-  params            JSONB NOT NULL DEFAULT '{}'::jsonb,
-  alert_object_type TEXT NOT NULL,
-  version           INT NOT NULL DEFAULT 1
+-- ---------- Automation（通用自动化规则，替代旧 alert_rule） ----------
+CREATE TABLE automation (
+  api_name           TEXT PRIMARY KEY,
+  display_name       TEXT NOT NULL,
+  enabled            BOOLEAN NOT NULL DEFAULT TRUE,
+  trigger            JSONB NOT NULL,                     -- {kind:'schedule'|'event', ...}
+  condition_function TEXT,
+  action_api_name    TEXT REFERENCES action_type(api_name),
+  params             JSONB NOT NULL DEFAULT '{}'::jsonb,
+  target_object_type TEXT NOT NULL DEFAULT '',
+  version            INT  NOT NULL DEFAULT 1,
+  condition          JSONB,                              -- 事件条件
+  effects            JSONB NOT NULL DEFAULT '[]'::jsonb,
+  execution          JSONB NOT NULL DEFAULT '{}'::jsonb, -- staging / cascade 链执行策略
+  description        TEXT,
+  created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE automation_run (
+  id                  TEXT PRIMARY KEY,
+  automation_api_name TEXT NOT NULL,
+  trigger_kind        TEXT NOT NULL,                     -- schedule | event
+  trigger_context     JSONB NOT NULL DEFAULT '{}'::jsonb,
+  status              TEXT NOT NULL,
+  matched_count       INT NOT NULL DEFAULT 0,
+  effect_results      JSONB NOT NULL DEFAULT '[]'::jsonb,
+  error               TEXT,
+  chain_id            TEXT,
+  depth               INT NOT NULL DEFAULT 0,
+  started_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  finished_at         TIMESTAMPTZ,
+  duration_ms         INT
+);
+CREATE INDEX idx_automation_run_api ON automation_run (automation_api_name, started_at DESC);
+
+CREATE TABLE automation_staged_effect (
+  id                  TEXT PRIMARY KEY,
+  automation_api_name TEXT NOT NULL,
+  run_id              TEXT,
+  effect              JSONB NOT NULL,
+  flagged             JSONB NOT NULL DEFAULT '[]'::jsonb,
+  status              TEXT NOT NULL DEFAULT 'pending'
+                     CHECK (status IN ('pending','approved','rejected')),
+  decided_at          TIMESTAMPTZ,
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_staged_effect_status ON automation_staged_effect (status, created_at DESC);
+
+CREATE TABLE notification (
+  id          BIGSERIAL PRIMARY KEY,
+  title       TEXT NOT NULL,
+  body        TEXT,
+  level       TEXT NOT NULL DEFAULT 'info',
+  recipient   TEXT,
+  source      TEXT,
+  run_id      TEXT,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 -- ---------- AIP 三层体系：Provider / Model / Agent ----------
@@ -249,19 +326,7 @@ CREATE TABLE aip_message (
 );
 CREATE INDEX idx_aip_message_conv ON aip_message(conversation_id, created_at);
 
--- ---------- S1 映射配置（只读接入 + 对象↔源映射） ----------
-
-CREATE TABLE source_connection (
-  id              TEXT PRIMARY KEY,
-  display_name    TEXT NOT NULL,
-  kind            TEXT NOT NULL CHECK (kind IN ('database','warehouse','api','file')),
-  read_only       BOOLEAN NOT NULL DEFAULT TRUE,   -- 强制只读
-  connection_meta JSONB NOT NULL,
-  secret_ref      TEXT NOT NULL,                   -- 指向密钥库，非明文
-  status          TEXT NOT NULL CHECK (status IN ('connected','error','pending')),
-  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
-);
+-- ---------- S1 映射配置（对象↔源映射；source_connection 已提前建表） ----------
 
 CREATE TABLE object_mapping (
   id                   TEXT PRIMARY KEY,
@@ -290,4 +355,6 @@ CREATE TRIGGER trg_object_type_updated BEFORE UPDATE ON object_type
 CREATE TRIGGER trg_source_connection_updated BEFORE UPDATE ON source_connection
   FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
 CREATE TRIGGER trg_object_mapping_updated BEFORE UPDATE ON object_mapping
+  FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
+CREATE TRIGGER trg_automation_updated BEFORE UPDATE ON automation
   FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
