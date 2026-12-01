@@ -26,6 +26,8 @@ const running = ref(false);
 const runsVisible = ref(false);
 const runs = ref<any[]>([]);
 const runResult = ref<any>(null);
+const runDetailVisible = ref(false);
+const runDetail = ref<any>(null);
 
 const { onConnect } = useVueFlow();
 
@@ -121,9 +123,9 @@ async function run() {
   try {
     const r = await wfApi.run(apiName.value, { objectType: String(value).split(':')[0], objectRid: value });
     runResult.value = r.run;
+    applyRunHighlight(r.run);
     if (r.run?.status === 'succeeded') ElMessage.success('运行成功');
     else ElMessage.error(`运行失败：${r.run?.error ?? ''}`);
-    await openRuns();
   } catch (e: any) { ElMessage.error(e.message || '运行失败'); }
   finally { running.value = false; }
 }
@@ -134,6 +136,37 @@ async function toggleActive() {
   wf.value.status = next;
   ElMessage.success(next === 'active' ? '已启用事件触发' : '已停用');
 }
+function pretty(v: any) {
+  if (v === undefined) return '—';
+  try { return JSON.stringify(v, null, 2); } catch { return String(v); }
+}
+
+function applyRunHighlight(run: any) {
+  const byNode = new Map<string, string>();
+  for (const nr of run?.nodeRuns ?? []) byNode.set(nr.nodeId, nr.status);
+  nodes.value = nodes.value.map((n) => ({
+    ...n,
+    class: byNode.get(n.id) === 'succeeded' ? 'wf-run-ok'
+      : byNode.get(n.id) === 'failed' ? 'wf-run-failed'
+      : byNode.get(n.id) === 'skipped' ? 'wf-run-skipped' : '',
+  }));
+}
+
+function openRunDetail(run: any) {
+  runDetail.value = run;
+  runDetailVisible.value = true;
+  applyRunHighlight(run);
+}
+
+async function rerun(run: any) {
+  try {
+    const r = await wfApi.run(apiName.value, run?.triggerContext ?? {});
+    ElMessage[r.run?.status === 'succeeded' ? 'success' : 'error'](r.run?.status === 'succeeded' ? '重跑成功' : `重跑失败：${r.run?.error ?? ''}`);
+    await openRuns();
+    openRunDetail(r.run);
+  } catch (e: any) { ElMessage.error(e.message || '重跑失败'); }
+}
+
 async function openRuns() {
   runsVisible.value = true;
   try { runs.value = await wfApi.runs(apiName.value); }
@@ -263,11 +296,42 @@ onMounted(load);
         <el-table-column prop="id" label="Run" width="150" />
         <el-table-column prop="status" label="状态" width="100" />
         <el-table-column label="时间" width="170"><template #default="{ row }">{{ row.startedAt ? new Date(row.startedAt).toLocaleString('zh-CN', { hour12: false }) : '—' }}</template></el-table-column>
-        <el-table-column label="节点" min-width="260">
+        <el-table-column label="节点" min-width="230">
           <template #default="{ row }">{{ (row.nodeRuns ?? []).map((n: any) => `${n.nodeId}:${n.status}`).join(' → ') }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="150">
+          <template #default="{ row }">
+            <el-button size="small" @click="openRunDetail(row)">详情</el-button>
+            <el-button size="small" type="primary" @click="rerun(row)">重跑</el-button>
+          </template>
         </el-table-column>
       </el-table>
       <template #footer><el-button @click="runsVisible = false">关闭</el-button></template>
+    </el-dialog>
+
+    <el-dialog v-model="runDetailVisible" title="运行详情" width="760px">
+      <template v-if="runDetail">
+        <div class="run-meta">
+          <span class="mono">{{ runDetail.id }}</span>
+          <el-tag size="small" :type="runDetail.status === 'succeeded' ? 'success' : 'danger'">{{ runDetail.status }}</el-tag>
+          <span class="muted">{{ runDetail.durationMs }}ms</span>
+        </div>
+        <el-table :data="runDetail.nodeRuns ?? []" size="small" border max-height="220">
+          <el-table-column prop="nodeId" label="节点" width="110" />
+          <el-table-column prop="type" label="类型" width="90" />
+          <el-table-column label="状态" width="100">
+            <template #default="{ row }"><el-tag size="small" :type="row.status === 'succeeded' ? 'success' : row.status === 'failed' ? 'danger' : 'info'">{{ row.status }}</el-tag></template>
+          </el-table-column>
+          <el-table-column prop="durationMs" label="耗时(ms)" width="90" />
+          <el-table-column prop="error" label="错误" min-width="180" show-overflow-tooltip />
+        </el-table>
+        <div class="run-output">
+          <div class="config-title">节点输出</div>
+          <pre v-for="nr in runDetail.nodeRuns" :key="nr.nodeId" class="output-block">{{ nr.nodeId }}:
+{{ pretty(nr.output) }}</pre>
+        </div>
+      </template>
+      <template #footer><el-button @click="runDetailVisible = false">关闭</el-button></template>
     </el-dialog>
   </div>
 </template>
@@ -287,5 +351,11 @@ onMounted(load);
 .config-title { font-weight: 600; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }
 .hint { color: #909399; font-size: 12px; line-height: 1.5; margin-top: 6px; }
 .muted { color: #909399; font-size: 12px; }
+.run-meta { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.run-output { margin-top: 12px; }
+.output-block { background: #f6f8fa; border: 1px solid #e5e7eb; border-radius: 4px; padding: 8px; font-size: 11px; max-height: 160px; overflow: auto; white-space: pre-wrap; }
+.canvas :deep(.vue-flow__node.wf-run-ok) { border: 2px solid #67c23a !important; }
+.canvas :deep(.vue-flow__node.wf-run-failed) { border: 2px solid #f56c6c !important; }
+.canvas :deep(.vue-flow__node.wf-run-skipped) { opacity: .55; }
 .mono { font-family: var(--font-mono, monospace); font-size: 12px; }
 </style>
