@@ -30,6 +30,7 @@ export interface WorkflowDefinition {
   status: WorkflowStatus;
   graph: WorkflowGraph;
   version: number;
+  publishedVersion?: number;
   createdAt?: string;
   updatedAt?: string;
 }

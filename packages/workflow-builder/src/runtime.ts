@@ -47,7 +47,7 @@ export class WorkflowRuntime {
 
   private async runWorkflow(wf: WorkflowDefinition, event: WorkflowObjectEvent): Promise<void> {
     try {
-      const latest = await this.workflows.get(wf.apiName);
+      const latest = await this.workflows.getPublished(wf.apiName);
       if (!latest || latest.status !== 'active') return;
       await this.engine.run(latest, {
         objectType: event.objectType,

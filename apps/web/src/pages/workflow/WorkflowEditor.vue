@@ -144,6 +144,7 @@ async function publish() {
   try {
     const r = await wfApi.publish(apiName.value);
     wf.value.version = r.version?.version ?? wf.value.version;
+    wf.value.publishedVersion = r.version?.version ?? wf.value.publishedVersion;
     wf.value.status = 'active';
     ElMessage.success(`已发布 v${r.version?.version}`);
   } catch (e: any) { ElMessage.error(e.message || '发布失败'); }
@@ -217,7 +218,7 @@ onMounted(load);
     <div class="head">
       <div>
         <h2>{{ wf?.displayName || 'Workflow' }}</h2>
-        <div class="meta mono">{{ apiName }} · v{{ wf?.version }} · {{ wf?.status }}</div>
+        <div class="meta mono">{{ apiName }} · v{{ wf?.version }} · published {{ wf?.publishedVersion || 0 }} · {{ wf?.status }}</div>
       </div>
       <div class="actions">
         <el-button @click="router.push('/s2/workflows')">返回列表</el-button>

@@ -9,6 +9,7 @@ function rowToWorkflow(r: any): WorkflowDefinition {
     status: r.status,
     graph: r.graph ?? { nodes: [], edges: [] },
     version: r.version,
+    publishedVersion: r.published_version ?? 0,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -76,6 +77,19 @@ export class WorkflowRepository {
     await this.pool.query(`DELETE FROM workflow WHERE api_name=$1`, [apiName]);
   }
 
+  // 已发布版本（运行时用）；未发布返回 null
+  async getPublished(apiName: string): Promise<WorkflowDefinition | null> {
+    const wf = await this.get(apiName);
+    if (!wf || !wf.publishedVersion) return null;
+    const { rows } = await this.pool.query(
+      `SELECT * FROM workflow_version WHERE workflow_api_name=$1 AND version=$2`,
+      [apiName, wf.publishedVersion],
+    );
+    const v = rows[0];
+    if (!v) return null;
+    return { ...wf, graph: v.graph, version: v.version };
+  }
+
   async publish(apiName: string): Promise<WorkflowVersion> {
     const wf = await this.get(apiName);
     if (!wf) throw new Error('workflow 不存在');
@@ -87,7 +101,7 @@ export class WorkflowRepository {
       [id, apiName, next, wf.displayName, JSON.stringify(wf.graph)],
     );
     await this.pool.query(
-      `UPDATE workflow SET version=$2, status='active', updated_at=now() WHERE api_name=$1`,
+      `UPDATE workflow SET version=$2, published_version=$2, status='active', updated_at=now() WHERE api_name=$1`,
       [apiName, next],
     );
     return { id, workflowApiName: apiName, version: next, displayName: wf.displayName, graph: wf.graph, createdAt: new Date().toISOString() };

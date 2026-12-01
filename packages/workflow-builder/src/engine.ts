@@ -75,7 +75,8 @@ export class WorkflowEngine {
     return errors;
   }
 
-  async run(workflow: WorkflowDefinition, input: WorkflowTriggerContext = {}): Promise<WorkflowRun> {
+  async run(workflow: WorkflowDefinition, input: WorkflowTriggerContext = {}, stack: string[] = []): Promise<WorkflowRun> {
+    if (stack.includes(workflow.apiName)) throw new Error(`子流程循环引用: ${[...stack, workflow.apiName].join(' -> ')}`);
     const errors = this.validate(workflow);
     if (errors.length) throw new Error(`workflow 校验失败: ${errors.join('; ')}`);
     const runId = `WR-${randomUUID().slice(0, 8)}`;
@@ -221,12 +222,12 @@ export class WorkflowEngine {
         });
       } else if (node.type === 'subgraph') {
         const api = String((node.config as any).workflowApiName ?? '');
-        const child = await this.workflows.get(api);
+        const child = (await this.workflows.getPublished(api)) ?? (await this.workflows.get(api));
         if (!child) throw new Error(`子流程不存在: ${api}`);
         const childRun = await this.run(child, {
           ...ctx.trigger,
           items: ctx.items,
-        } as WorkflowTriggerContext);
+        } as WorkflowTriggerContext, [...stack, workflow.apiName]);
         if (childRun.status !== 'succeeded') throw new Error(`子流程失败: ${childRun.error ?? childRun.id}`);
         output = { runId: childRun.id, workflow: api, nodeRuns: childRun.nodeRuns };
       } else if (node.type === 'loop') {

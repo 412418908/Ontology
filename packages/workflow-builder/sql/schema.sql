@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS workflow (
   status TEXT NOT NULL DEFAULT 'draft',
   graph JSONB NOT NULL DEFAULT '{"nodes":[],"edges":[]}'::jsonb,
   version INTEGER NOT NULL DEFAULT 1,
+  published_version INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
