@@ -51,6 +51,7 @@ export class WorkflowEngine {
         if (!['items', 'query'].includes(String(n.config?.source ?? 'items'))) errors.push(`节点 ${n.id} loop.source 非法`);
         if (n.config?.operation === 'action' && !n.config?.actionApiName) errors.push(`节点 ${n.id} loop 缺少 actionApiName`);
         if (n.config?.operation === 'function' && !n.config?.function) errors.push(`节点 ${n.id} loop 缺少 function`);
+        if (n.config?.operation === 'subgraph' && !n.config?.workflowApiName) errors.push(`节点 ${n.id} loop 缺少 workflowApiName`);
       }
     }
     for (const e of g.edges) {
@@ -91,7 +92,7 @@ export class WorkflowEngine {
       const items = await this.resolveItems(input);
       const ctx: RunContext = { trigger: { ...input, items }, items, outputs: {} };
       const trigger = workflow.graph.nodes.find((n) => n.type === 'trigger')!;
-      const result = await this.executePath(workflow.graph, trigger.id, ctx, run.nodeRuns);
+      const result = await this.executePath(workflow.graph, trigger.id, ctx, run.nodeRuns, workflow, stack);
       run.nodeRuns = result.ctx ? run.nodeRuns : run.nodeRuns;
       run.status = 'succeeded';
       run.finishedAt = new Date().toISOString();
@@ -127,6 +128,7 @@ export class WorkflowEngine {
 
   private async executePath(
     graph: WorkflowGraph, startId: string, ctx: RunContext, runs: WorkflowNodeRun[],
+    workflow: WorkflowDefinition, stack: string[],
   ): Promise<PathResult> {
     const map = this.nodeMap(graph);
     let current: string | undefined = startId;
@@ -134,16 +136,16 @@ export class WorkflowEngine {
       const node = map.get(current);
       if (!node) return { ctx };
       if (node.type === 'join') return { ctx, joinId: node.id };
-      await this.executeNode(node, ctx, runs);
+      await this.executeNode(node, ctx, runs, workflow, stack);
       const outs = this.outgoing(graph, current);
       if (node.type === 'fork') {
         const chosen = await this.chooseBranch(node, ctx);
         const edge = outs.find((e) => e.branch === chosen) ?? outs[0];
         if (!edge) return { ctx };
-        const branch = await this.executePath(graph, edge.target, ctx, runs);
+        const branch = await this.executePath(graph, edge.target, ctx, runs, workflow, stack);
         if (branch.joinId) {
           const joinNode = map.get(branch.joinId);
-          if (joinNode) await this.executeNode(joinNode, branch.ctx, runs);
+          if (joinNode) await this.executeNode(joinNode, branch.ctx, runs, workflow, stack);
           const after = this.outgoing(graph, branch.joinId)[0];
           current = after?.target;
           continue;
@@ -200,7 +202,7 @@ export class WorkflowEngine {
     });
   }
 
-  private async executeNode(node: WorkflowNode, ctx: RunContext, runs: WorkflowNodeRun[]): Promise<void> {
+  private async executeNode(node: WorkflowNode, ctx: RunContext, runs: WorkflowNodeRun[], workflow: WorkflowDefinition, stack: string[]): Promise<void> {
     const startedAt = new Date().toISOString();
     const t0 = Date.now();
     const record: WorkflowNodeRun = { nodeId: node.id, type: node.type, status: 'succeeded', startedAt, durationMs: 0 };
@@ -240,9 +242,18 @@ export class WorkflowEngine {
         const results: any[] = [];
         for (const item of items) {
           try {
-            const r = cfg.operation === 'action'
-              ? await this.runAction(String(cfg.actionApiName ?? ''), [item], cfg.params ?? {}, cfg.targetObjectType, ctx)
-              : await this.sandbox.execute(String(cfg.function ?? ''), { ...(cfg.params ?? {}), item, items: [item], workflow: ctx.trigger });
+            let r: unknown;
+            if (cfg.operation === 'action') {
+              r = await this.runAction(String(cfg.actionApiName ?? ''), [item], cfg.params ?? {}, cfg.targetObjectType, ctx);
+            } else if (cfg.operation === 'subgraph') {
+              const child = (await this.workflows.getPublished(String(cfg.workflowApiName))) ?? (await this.workflows.get(String(cfg.workflowApiName)));
+              if (!child) throw new Error(`子流程不存在: ${cfg.workflowApiName}`);
+              const childRun = await this.run(child, { ...ctx.trigger, items: [item] } as WorkflowTriggerContext, [...stack, workflow.apiName]);
+              if (childRun.status !== 'succeeded') throw new Error(`子流程失败: ${childRun.error ?? childRun.id}`);
+              r = { runId: childRun.id, workflow: cfg.workflowApiName };
+            } else {
+              r = await this.sandbox.execute(String(cfg.function ?? ''), { ...(cfg.params ?? {}), item, items: [item], workflow: ctx.trigger });
+            }
             results.push({ rid: item.rid, status: 'succeeded', output: r });
           } catch (e: any) {
             results.push({ rid: item.rid, status: 'failed', error: e?.message ?? String(e) });

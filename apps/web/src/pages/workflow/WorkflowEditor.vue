@@ -31,6 +31,9 @@ const runDetailVisible = ref(false);
 const runDetail = ref<any>(null);
 const versionsVisible = ref(false);
 const versions = ref<any[]>([]);
+const diffVisible = ref(false);
+const diffRows = ref<any[]>([]);
+const diffTitle = ref('');
 
 const { onConnect } = useVueFlow();
 
@@ -154,6 +157,25 @@ async function openVersions() {
   try { versions.value = await wfApi.versions(apiName.value); }
   catch (e: any) { ElMessage.error(e.message || '加载版本失败'); }
 }
+function compareCurrent(v: any) {
+  const current = graphPayload();
+  const oldNodes = new Map((v.graph?.nodes ?? []).map((n: any) => [n.id, n]));
+  const newNodes = new Map(current.nodes.map((n: any) => [n.id, n]));
+  const rows: any[] = [];
+  for (const [id, n] of oldNodes) {
+    if (!newNodes.has(id)) rows.push({ kind: '节点', id, change: '删除' });
+    else if (JSON.stringify((n as any).config) !== JSON.stringify((newNodes.get(id) as any).config)) rows.push({ kind: '节点', id, change: '修改配置' });
+  }
+  for (const [id] of newNodes) if (!oldNodes.has(id)) rows.push({ kind: '节点', id, change: '新增' });
+  const oldEdges = new Map((v.graph?.edges ?? []).map((e: any) => [e.id, e]));
+  const newEdges = new Map(current.edges.map((e: any) => [e.id, e]));
+  for (const [id] of oldEdges) if (!newEdges.has(id)) rows.push({ kind: '连线', id, change: '删除' });
+  for (const [id] of newEdges) if (!oldEdges.has(id)) rows.push({ kind: '连线', id, change: '新增' });
+  diffRows.value = rows;
+  diffTitle.value = `v${v.version} ↔ 当前草稿`;
+  diffVisible.value = true;
+}
+
 async function rollback(v: any) {
   await wfApi.rollback(apiName.value, v.version);
   ElMessage.success(`已回滚到 v${v.version}`);
@@ -347,6 +369,7 @@ onMounted(load);
                 <el-select v-model="selected.data.config.operation" style="width: 100%">
                   <el-option label="Action" value="action" />
                   <el-option label="Function" value="function" />
+                  <el-option label="Subgraph" value="subgraph" />
                 </el-select>
               </el-form-item>
               <el-form-item v-if="selected.data.config.operation === 'action'" label="Action">
@@ -354,9 +377,14 @@ onMounted(load);
                   <el-option v-for="a in actions" :key="a.apiName" :label="a.apiName" :value="a.apiName" />
                 </el-select>
               </el-form-item>
-              <el-form-item v-else label="Function">
+              <el-form-item v-else-if="selected.data.config.operation === 'function'" label="Function">
                 <el-select v-model="selected.data.config.function" filterable style="width: 100%">
                   <el-option v-for="f in functions" :key="f.apiName" :label="f.apiName" :value="f.apiName" />
+                </el-select>
+              </el-form-item>
+              <el-form-item v-else label="子流程">
+                <el-select v-model="selected.data.config.workflowApiName" filterable style="width: 100%">
+                  <el-option v-for="w in workflowList" :key="w.apiName" :label="w.displayName + ' (' + w.apiName + ')'" :value="w.apiName" />
                 </el-select>
               </el-form-item>
             </el-form>
@@ -407,11 +435,24 @@ onMounted(load);
         <el-table-column label="发布时间" width="180">
           <template #default="{ row }">{{ row.createdAt ? new Date(row.createdAt).toLocaleString('zh-CN', { hour12: false }) : '—' }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="120">
-          <template #default="{ row }"><el-button size="small" @click="rollback(row)">回滚</el-button></template>
+        <el-table-column label="操作" width="180">
+          <template #default="{ row }">
+            <el-button size="small" @click="compareCurrent(row)">对比当前</el-button>
+            <el-button size="small" @click="rollback(row)">回滚</el-button>
+          </template>
         </el-table-column>
       </el-table>
       <template #footer><el-button @click="versionsVisible = false">关闭</el-button></template>
+    </el-dialog>
+
+    <el-dialog v-model="diffVisible" :title="`版本对比：${diffTitle}`" width="620px">
+      <div v-if="!diffRows.length" class="muted">当前草稿与该版本没有差异。</div>
+      <el-table v-else :data="diffRows" size="small" border max-height="360">
+        <el-table-column prop="kind" label="类型" width="90" />
+        <el-table-column prop="id" label="节点/连线" min-width="180" />
+        <el-table-column prop="change" label="变化" width="120" />
+      </el-table>
+      <template #footer><el-button @click="diffVisible = false">关闭</el-button></template>
     </el-dialog>
 
     <el-dialog v-model="runDetailVisible" title="运行详情" width="760px">
