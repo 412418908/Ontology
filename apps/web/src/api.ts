@@ -579,3 +579,15 @@ export const emergency = {
   inbox: (type: 'verification' | 'inspection') =>
     http.get<any[]>('/emergency/inbox', { params: { type } }).then((r) => r.data),
 };
+// ---------- Workflow Builder ----------
+export const workflow = {
+  list: () => http.get<any[]>('/workflows').then((r) => r.data),
+  get: (apiName: string) => http.get<any>(`/workflows/${encodeURIComponent(apiName)}`).then((r) => r.data),
+  create: (def: any) => http.post('/workflows', def).then((r) => r.data),
+  update: (apiName: string, patch: any) => http.put(`/workflows/${encodeURIComponent(apiName)}`, patch).then((r) => r.data),
+  remove: (apiName: string) => http.delete(`/workflows/${encodeURIComponent(apiName)}`).then((r) => r.data),
+  validate: (apiName: string) => http.post<{ errors: string[] }>(`/workflows/${encodeURIComponent(apiName)}/validate`).then((r) => r.data),
+  run: (apiName: string, body: any) => http.post(`/workflows/${encodeURIComponent(apiName)}/run`, body).then((r) => r.data),
+  runs: (apiName: string) => http.get<any[]>(`/workflows/${encodeURIComponent(apiName)}/runs`).then((r) => r.data),
+  runDetail: (id: string) => http.get<any>(`/workflow-runs/${encodeURIComponent(id)}`).then((r) => r.data),
+};

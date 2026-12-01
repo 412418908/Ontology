@@ -1,0 +1,11 @@
+{
+  "name": "@ontology/workflow-builder",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "dependencies": {
+    "@ontology/ontology-core": "*",
+    "pg": "^8.12.0"
+  }
+}

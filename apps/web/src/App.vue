@@ -49,6 +49,7 @@ const panelSections = computed<MenuSection[]>(() => {
         { key: 'functions', label: 'Functions', to: '/s2/functions', icon: '⚙️' },
         { key: 'actions', label: 'Actions', to: '/s2/actions', icon: '🚀' },
         { key: 'automations', label: 'Automation', to: '/s2/automations', icon: '📋' },
+        { key: 'workflows', label: 'Workflow Builder', to: '/s2/workflows', icon: '🧭' },
         { key: 'shared', label: 'Shared Properties', to: '/s2/shared-properties', icon: '🌐', count: sharedCount.value },
         { key: 'value-types', label: 'Value Types', to: '/s2/value-types', icon: '🏷️' },
         { key: 'explore', label: 'Object Explorer', to: '/s2/explore', icon: '🧭' },

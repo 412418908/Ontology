@@ -4,6 +4,7 @@ import express from 'express';
 import { Pool } from 'pg';
 import { PostgresMetadataRepository, TypeScriptFunctionSandbox, onObjectWrite, ensureRid, evaluateRuleCondition, isCronExpression } from '@ontology/ontology-core';
 import { EmergencyService } from '@ontology/emergency-response';
+import { WorkflowRepository, WorkflowEngine } from '@ontology/workflow-builder';
 import type { OntologyFunction, ActionType, AutomationRule } from '@ontology/ontology-core';
 import { PostgresMappingStore, MappingService } from '@ontology/data-integration';
 import {
@@ -2798,6 +2799,99 @@ const TOOL_FORMAT_HINT = `
 ## 工具调用格式
 请通过平台提供的 function-calling 通道调用工具；不要输出 <tool_call>、<function=...>、<parameter=...> 这类 XML 文本。
 `;
+
+// ---------- Workflow Builder API ----------
+const workflowRepo = new WorkflowRepository(pool);
+
+async function validateWorkflowRefs(graph: any): Promise<string[]> {
+  const errors: string[] = [];
+  for (const n of graph?.nodes ?? []) {
+    if (n.type === 'action' && n.config?.actionApiName && !(await repo.getAction(n.config.actionApiName))) {
+      errors.push(`Action 不存在: ${n.config.actionApiName}`);
+    }
+    if (n.type === 'function' && n.config?.function && !(await repo.getFunction(n.config.function))) {
+      errors.push(`Function 不存在: ${n.config.function}`);
+    }
+  }
+  return errors;
+}
+
+app.get('/api/workflows', async (_req, res) => {
+  try { res.json(await workflowRepo.list()); }
+  catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/workflows/:apiName', async (req, res) => {
+  const wf = await workflowRepo.get(req.params.apiName);
+  if (!wf) return res.status(404).json({ error: 'not found' });
+  res.json(wf);
+});
+
+app.post('/api/workflows', async (req, res) => {
+  try {
+    const def = req.body ?? {};
+    if (!def.apiName || !def.displayName) throw new Error('apiName/displayName 必填');
+    if (await workflowRepo.get(def.apiName)) return res.status(409).json({ error: '已存在' });
+    const sb = await getSandbox();
+    const engine = new WorkflowEngine(repo, workflowRepo, sb);
+    const errors = [...engine.validate(def), ...(await validateWorkflowRefs(def.graph))];
+    if (errors.length) throw new Error(errors.join('; '));
+    await workflowRepo.create(def);
+    res.json({ ok: true });
+  } catch (e: any) { res.status(400).json({ error: e.message }); }
+});
+
+app.put('/api/workflows/:apiName', async (req, res) => {
+  try {
+    const current = await workflowRepo.get(req.params.apiName);
+    if (!current) return res.status(404).json({ error: 'not found' });
+    const merged = { ...current, ...req.body };
+    const sb = await getSandbox();
+    const engine = new WorkflowEngine(repo, workflowRepo, sb);
+    const errors = [...engine.validate(merged), ...(await validateWorkflowRefs(merged.graph))];
+    if (errors.length) throw new Error(errors.join('; '));
+    await workflowRepo.update(req.params.apiName, req.body ?? {});
+    res.json({ ok: true });
+  } catch (e: any) { res.status(400).json({ error: e.message }); }
+});
+
+app.delete('/api/workflows/:apiName', async (req, res) => {
+  try { await workflowRepo.delete(req.params.apiName); res.json({ ok: true }); }
+  catch (e: any) { res.status(400).json({ error: e.message }); }
+});
+
+app.post('/api/workflows/:apiName/validate', async (req, res) => {
+  try {
+    const wf = await workflowRepo.get(req.params.apiName);
+    if (!wf) return res.status(404).json({ error: 'not found' });
+    const sb = await getSandbox();
+    const engine = new WorkflowEngine(repo, workflowRepo, sb);
+    res.json({ errors: [...engine.validate(wf), ...(await validateWorkflowRefs(wf.graph))] });
+  } catch (e: any) { res.status(400).json({ error: e.message }); }
+});
+
+app.post('/api/workflows/:apiName/run', async (req, res) => {
+  try {
+    const wf = await workflowRepo.get(req.params.apiName);
+    if (!wf) return res.status(404).json({ error: 'not found' });
+    const sb = await getSandbox();
+    const engine = new WorkflowEngine(repo, workflowRepo, sb);
+    const run = await engine.run(wf, req.body ?? {});
+    res.json({ ok: run.status === 'succeeded', run });
+  } catch (e: any) { res.status(400).json({ error: e.message }); }
+});
+
+app.get('/api/workflows/:apiName/runs', async (req, res) => {
+  try {
+    res.json(await workflowRepo.listRuns(req.params.apiName, Number(req.query.limit) || 50));
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/workflow-runs/:id', async (req, res) => {
+  const run = await workflowRepo.getRun(req.params.id);
+  if (!run) return res.status(404).json({ error: 'not found' });
+  res.json(run);
+});
 
 // ---------- 应急响应 API（Ontology 之上的业务层） ----------
 const emergencyService = new EmergencyService(repo);

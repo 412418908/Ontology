@@ -18,6 +18,8 @@ import ProviderPage from '@/pages/ProviderPage.vue';
 import EmergencyList from '@/pages/emergency/EmergencyList.vue';
 import EmergencyDetail from '@/pages/emergency/EmergencyDetail.vue';
 import EmergencyInbox from '@/pages/emergency/EmergencyInbox.vue';
+import WorkflowList from '@/pages/workflow/WorkflowList.vue';
+import WorkflowEditor from '@/pages/workflow/WorkflowEditor.vue';
 
 const routes = [
   { path: '/', component: Overview, meta: { title: 'Ontology Manager' } },
@@ -53,6 +55,8 @@ const routes = [
       },
       { path: 'link-types', component: S2LinkTypes, meta: { title: 'Link Types' } },
       { path: 'automations', component: S2Rules, meta: { title: 'Automation' } },
+      { path: 'workflows', component: WorkflowList, meta: { title: 'Workflow Builder' } },
+      { path: 'workflows/:apiName', component: WorkflowEditor, meta: { title: 'Workflow Editor' } },
       { path: 'rules', redirect: '/s2/automations' },
       { path: 'functions', component: S2Functions, meta: { title: 'Functions' } },
       { path: 'functions/help', component: S2FunctionHelp, meta: { title: '函数编写指南' } },

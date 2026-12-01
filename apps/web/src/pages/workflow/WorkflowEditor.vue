@@ -1,0 +1,272 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import { ElMessage, ElMessageBox } from 'element-plus';
+import { VueFlow, useVueFlow } from '@vue-flow/core';
+import { Background } from '@vue-flow/background';
+import { Controls } from '@vue-flow/controls';
+import '@vue-flow/core/dist/style.css';
+import '@vue-flow/core/dist/theme-default.css';
+import '@vue-flow/controls/dist/style.css';
+import { workflow as wfApi, s2actions, s2functions, s2 } from '@/api';
+import RuleExpressionBuilder from '@/components/RuleExpressionBuilder.vue';
+
+const route = useRoute();
+const router = useRouter();
+const apiName = computed(() => decodeURIComponent(String(route.params.apiName || '')));
+const wf = ref<any>(null);
+const nodes = ref<any[]>([]);
+const edges = ref<any[]>([]);
+const selectedId = ref<string | null>(null);
+const actions = ref<any[]>([]);
+const functions = ref<any[]>([]);
+const objectTypes = ref<any[]>([]);
+const saving = ref(false);
+const running = ref(false);
+const runsVisible = ref(false);
+const runs = ref<any[]>([]);
+const runResult = ref<any>(null);
+
+const { onConnect } = useVueFlow();
+
+const selected = computed(() => nodes.value.find((n) => n.id === selectedId.value) ?? null);
+
+function labelFor(data: any): string {
+  const c = data.config ?? {};
+  if (data.type === 'trigger') return `触发 ${c.objectType ?? ''}`.trim();
+  if (data.type === 'action') return `动作 ${c.actionApiName ?? ''}`;
+  if (data.type === 'function') return `函数 ${c.function ?? ''}`;
+  if (data.type === 'fork') return '分支';
+  if (data.type === 'join') return '汇合';
+  return data.type;
+}
+
+function syncLabel(n: any) { n.label = labelFor(n.data); }
+
+function toFlow(graph: any) {
+  nodes.value = (graph?.nodes ?? []).map((n: any) => ({
+    id: n.id, position: n.position ?? { x: 80, y: 80 }, label: labelFor(n), data: { ...n },
+  }));
+  edges.value = (graph?.edges ?? []).map((e: any) => ({
+    id: e.id, source: e.source, target: e.target, label: e.branch ?? '', data: { branch: e.branch },
+  }));
+}
+
+function addNode(type: string) {
+  const count = nodes.value.length;
+  const id = `${type}-${Date.now().toString(36)}`;
+  const config: any = type === 'trigger' ? { kind: 'manual', objectType: objectTypes.value[0]?.apiName ?? '' }
+    : type === 'action' ? { actionApiName: actions.value[0]?.apiName ?? '' }
+    : type === 'function' ? { function: functions.value[0]?.apiName ?? '' }
+    : type === 'fork' ? { condition: { kind: 'property', objectType: objectTypes.value[0]?.apiName ?? '', property: '', operator: 'eq', value: '' } }
+    : {};
+  nodes.value.push({ id, position: { x: 80 + (count % 4) * 220, y: 80 + Math.floor(count / 4) * 140 }, label: '', data: { id, type, config } });
+  syncLabel(nodes.value[nodes.value.length - 1]);
+  selectedId.value = id;
+}
+
+function onNodeClick(e: any) { selectedId.value = e.node?.id ?? null; }
+
+onConnect((p: any) => {
+  const source = nodes.value.find((n) => n.id === p.source);
+  const isFork = source?.data?.type === 'fork';
+  const outCount = edges.value.filter((e) => e.source === p.source).length;
+  const branch = isFork ? (outCount === 0 ? 'true' : 'false') : undefined;
+  const id = `e-${Date.now().toString(36)}`;
+  edges.value.push({ id, source: p.source, target: p.target, label: branch ?? '', data: { branch } });
+});
+
+async function load() {
+  try {
+    const [w, acts, fns, ots] = await Promise.all([wfApi.get(apiName.value), s2actions.list(), s2functions.list(), s2.listObjectTypes()]);
+    wf.value = w;
+    actions.value = acts?.map((x: any) => ({ apiName: x.apiName, displayName: x.displayName ?? x.apiName })) ?? [];
+    functions.value = fns?.map((x: any) => ({ apiName: x.apiName, displayName: x.displayName ?? x.apiName })) ?? [];
+    objectTypes.value = ots ?? [];
+    toFlow(w.graph);
+    if (route.query.tab === 'runs') await openRuns();
+  } catch (e: any) { ElMessage.error(e.message || '加载失败'); }
+}
+
+function graphPayload() {
+  return {
+    nodes: nodes.value.map((n) => ({ id: n.id, type: n.data.type, position: n.position, config: n.data.config })),
+    edges: edges.value.map((e) => ({ id: e.id, source: e.source, target: e.target, ...(e.data?.branch ? { branch: e.data.branch } : {}) })),
+  };
+}
+
+async function save() {
+  saving.value = true;
+  try {
+    await wfApi.update(apiName.value, { graph: graphPayload(), displayName: wf.value.displayName, status: wf.value.status });
+    ElMessage.success('已保存');
+    await load();
+  } catch (e: any) { ElMessage.error(e.message || '保存失败'); }
+  finally { saving.value = false; }
+}
+
+async function validate() {
+  try {
+    const r = await wfApi.validate(apiName.value);
+    if (!r.errors?.length) ElMessage.success('校验通过');
+    else ElMessage.error(r.errors.join('；'));
+  } catch (e: any) { ElMessage.error(e.message || '校验失败'); }
+}
+
+async function run() {
+  const { value } = await ElMessageBox.prompt('输入触发对象 rid（如 Employee:1）', '手动运行', {
+    inputPlaceholder: 'Employee:1', confirmButtonText: '运行',
+  });
+  running.value = true;
+  try {
+    const r = await wfApi.run(apiName.value, { objectType: String(value).split(':')[0], objectRid: value });
+    runResult.value = r.run;
+    if (r.run?.status === 'succeeded') ElMessage.success('运行成功');
+    else ElMessage.error(`运行失败：${r.run?.error ?? ''}`);
+    await openRuns();
+  } catch (e: any) { ElMessage.error(e.message || '运行失败'); }
+  finally { running.value = false; }
+}
+
+async function openRuns() {
+  runsVisible.value = true;
+  try { runs.value = await wfApi.runs(apiName.value); }
+  catch (e: any) { ElMessage.error(e.message || '加载历史失败'); }
+}
+
+function deleteSelected() {
+  if (!selected.value) return;
+  edges.value = edges.value.filter((e) => e.source !== selectedId.value && e.target !== selectedId.value);
+  nodes.value = nodes.value.filter((n) => n.id !== selectedId.value);
+  selectedId.value = null;
+}
+
+onMounted(load);
+</script>
+
+<template>
+  <div class="wf-editor">
+    <div class="head">
+      <div>
+        <h2>{{ wf?.displayName || 'Workflow' }}</h2>
+        <div class="meta mono">{{ apiName }} · v{{ wf?.version }} · {{ wf?.status }}</div>
+      </div>
+      <div class="actions">
+        <el-button @click="router.push('/s2/workflows')">返回列表</el-button>
+        <el-button @click="validate">校验</el-button>
+        <el-button @click="openRuns">运行历史</el-button>
+        <el-button :loading="running" @click="run">手动运行</el-button>
+        <el-button type="primary" :loading="saving" @click="save">保存</el-button>
+      </div>
+    </div>
+
+    <div class="body">
+      <aside class="palette">
+        <div class="palette-title">节点</div>
+        <el-button size="small" @click="addNode('trigger')">触发 Trigger</el-button>
+        <el-button size="small" @click="addNode('action')">动作 Action</el-button>
+        <el-button size="small" @click="addNode('function')">函数 Function</el-button>
+        <el-button size="small" @click="addNode('fork')">分支 Fork</el-button>
+        <el-button size="small" @click="addNode('join')">汇合 Join</el-button>
+        <div class="hint">拖拽节点；从节点边缘拖到另一个节点连线。</div>
+      </aside>
+
+      <div class="canvas">
+        <VueFlow v-model:nodes="nodes" v-model:edges="edges" fit-view-on-init :min-zoom="0.3" :max-zoom="1.8" @node-click="onNodeClick">
+          <Background />
+          <Controls />
+        </VueFlow>
+      </div>
+
+      <aside class="config">
+        <template v-if="!selected">
+          <div class="config-title">节点配置</div>
+          <div class="muted">选择一个节点</div>
+        </template>
+        <template v-else>
+          <div class="config-title">
+            {{ selected.data.type }} <span class="mono">{{ selected.id }}</span>
+            <el-button link type="danger" @click="deleteSelected">删除</el-button>
+          </div>
+
+          <template v-if="selected.data.type === 'trigger'">
+            <el-form label-width="80px" size="small">
+              <el-form-item label="触发方式">
+                <el-select v-model="selected.data.config.kind" style="width: 100%">
+                  <el-option label="手动" value="manual" />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="对象类型">
+                <el-select v-model="selected.data.config.objectType" filterable style="width: 100%">
+                  <el-option v-for="o in objectTypes" :key="o.apiName" :label="o.displayName + ' (' + o.apiName + ')'" :value="o.apiName" />
+                </el-select>
+              </el-form-item>
+            </el-form>
+          </template>
+
+          <template v-else-if="selected.data.type === 'action'">
+            <el-form label-width="80px" size="small">
+              <el-form-item label="Action">
+                <el-select v-model="selected.data.config.actionApiName" filterable style="width: 100%">
+                  <el-option v-for="a in actions" :key="a.apiName" :label="a.displayName + ' (' + a.apiName + ')'" :value="a.apiName" />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="落点类型">
+                <el-input v-model="selected.data.config.targetObjectType" placeholder="可选" />
+              </el-form-item>
+            </el-form>
+          </template>
+
+          <template v-else-if="selected.data.type === 'function'">
+            <el-form label-width="80px" size="small">
+              <el-form-item label="Function">
+                <el-select v-model="selected.data.config.function" filterable style="width: 100%">
+                  <el-option v-for="f in functions" :key="f.apiName" :label="f.displayName + ' (' + f.apiName + ')'" :value="f.apiName" />
+                </el-select>
+              </el-form-item>
+            </el-form>
+          </template>
+
+          <template v-else-if="selected.data.type === 'fork'">
+            <div class="muted" style="margin-bottom: 8px">条件成立走 true 分支，否则走 false 分支。</div>
+            <RuleExpressionBuilder v-model="selected.data.config.condition" :object-types="objectTypes" />
+          </template>
+
+          <template v-else>
+            <div class="muted">Join 节点：等待分支汇合。</div>
+          </template>
+        </template>
+      </aside>
+    </div>
+
+    <el-dialog v-model="runsVisible" title="运行历史" width="860px">
+      <el-table :data="runs" size="small" border max-height="420">
+        <el-table-column prop="id" label="Run" width="150" />
+        <el-table-column prop="status" label="状态" width="100" />
+        <el-table-column label="时间" width="170"><template #default="{ row }">{{ row.startedAt ? new Date(row.startedAt).toLocaleString('zh-CN', { hour12: false }) : '—' }}</template></el-table-column>
+        <el-table-column label="节点" min-width="260">
+          <template #default="{ row }">{{ (row.nodeRuns ?? []).map((n: any) => `${n.nodeId}:${n.status}`).join(' → ') }}</template>
+        </el-table-column>
+      </el-table>
+      <template #footer><el-button @click="runsVisible = false">关闭</el-button></template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.wf-editor { height: 100%; display: flex; flex-direction: column; padding: 16px 20px; box-sizing: border-box; }
+.head { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; }
+.head h2 { margin: 0 0 4px; }
+.meta { font-size: 12px; color: #909399; }
+.actions { display: flex; gap: 8px; }
+.body { flex: 1; display: flex; gap: 12px; min-height: 0; }
+.palette { width: 150px; border: 1px solid #ebeef5; border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 8px; background: #fff; }
+.palette-title { font-weight: 600; font-size: 13px; margin-bottom: 2px; }
+.canvas { flex: 1; border: 1px solid #ebeef5; border-radius: 8px; overflow: hidden; background: #fff; min-width: 0; }
+.canvas :deep(.vue-flow) { width: 100%; height: 100%; min-height: 600px; }
+.config { width: 300px; border: 1px solid #ebeef5; border-radius: 8px; padding: 12px; background: #fff; overflow-y: auto; }
+.config-title { font-weight: 600; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }
+.hint { color: #909399; font-size: 12px; line-height: 1.5; margin-top: 6px; }
+.muted { color: #909399; font-size: 12px; }
+.mono { font-family: var(--font-mono, monospace); font-size: 12px; }
+</style>
