@@ -36,6 +36,24 @@ function fm(property: string, sourceColumn: string) {
 // 实际的对象类型定义在 definitions.ts；此处用 (objectType, sourceTable, fieldMappings) 描述其来源。
 export const objectTypeMappings: CreateObjectTypeWithMappingInput[] = [
   {
+    objectType: { apiName: 'Organization', displayName: '单位', description: '集团与下属单位（法人层级）', properties: [], implementsInterfaces: [], version: 1, createdAt: '', updatedAt: '' },
+    sourceConnectionId: SOURCE_ID,
+    sourceTable: 'organization',
+    fieldMappings: [
+      fm('id', 'id'),
+      fm('code', 'code'),
+      fm('name', 'name'),
+      fm('shortName', 'short_name'),
+      fm('orgType', 'org_type'),
+      fm('parentId', 'parent_id'),
+      fm('creditCode', 'credit_code'),
+      fm('leaderName', 'leader_name'),
+      fm('location', 'location'),
+      fm('establishedDate', 'established_date'),
+      fm('status', 'status'),
+    ],
+  },
+  {
     objectType: { apiName: 'Department', displayName: '部门', description: '企业组织结构中的部门，含上下级层级', properties: [], implementsInterfaces: [], version: 1, createdAt: '', updatedAt: '' },
     sourceConnectionId: SOURCE_ID,
     sourceTable: 'department',

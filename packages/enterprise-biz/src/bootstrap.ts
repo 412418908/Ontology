@@ -253,6 +253,47 @@ export async function seedLeaveRecordInstances(repo: PostgresMetadataRepository)
   console.log(`[S3] 已写入 ${rows.length} 条请假记录实例与 EmployeeLeave 关系实例`);
 }
 
+// S3：把 enterprise_biz.organization 全量镜像为本体可写侧 Organization 实例（集团→子单位层级）。
+// 应急响应演示依赖 Organization 实例（借阅/核查/检查单位），RID 统一用源表 id。
+export async function seedOrganizationInstances(repo: PostgresMetadataRepository): Promise<void> {
+  await repo.clearObjectWrites('Organization');
+
+  const srcPool = new Pool({
+    connectionString:
+      process.env.ENTERPRISE_BIZ_URL ||
+      'postgresql://ontology:ontology@localhost:5432/enterprise_biz',
+  });
+  const { rows } = await srcPool.query(
+    `SELECT id, code, name, short_name, org_type, parent_id, credit_code,
+            leader_name, location, established_date, status
+       FROM organization ORDER BY id`,
+  );
+  await srcPool.end();
+
+  for (const r of rows) {
+    const rid = mkRid('Organization', r.id);
+    await repo.writeObjectPatch(
+      'Organization',
+      rid,
+      {
+        id: r.id,
+        code: r.code,
+        name: r.name,
+        shortName: r.short_name,
+        orgType: r.org_type,
+        parentId: r.parent_id != null ? Number(r.parent_id) : null,
+        creditCode: r.credit_code,
+        leaderName: r.leader_name,
+        location: r.location,
+        establishedDate: r.established_date ? String(r.established_date) : null,
+        status: r.status,
+      },
+      'bootstrap:seed',
+    );
+  }
+  console.log(`[S3] 已写入 ${rows.length} 条单位实例`);
+}
+
 // S3：把 enterprise_biz.department 全量镜像为本体可写侧 Department 实例，
 // 并写入 DepartmentHierarchy 自引用关系（parent_id），
 // 使 EmployeeDepartment 的 target 能与 Department 实例对齐（RID 统一用部门 id）。
@@ -731,6 +772,7 @@ export async function startScheduler(repo: PostgresMetadataRepository, tickMs = 
 async function main() {
   const pool = new Pool({ connectionString: META_URL });
   const repo =   await seedEnterpriseBiz(pool);
+  await seedOrganizationInstances(repo);
   await seedDepartmentInstances(repo);
   await seedEmployeeInstances(repo);
   await seedLeaveRecordInstances(repo);

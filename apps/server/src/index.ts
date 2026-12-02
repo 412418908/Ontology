@@ -33,9 +33,11 @@ import { ListToolsRequestSchema, CallToolRequestSchema, ErrorCode, McpError } fr
 import { OpenAICompatibleLLM, heuristicIsReasoning } from '@ontology/ai-orchestration';
 import type { AIPAgentConfig, AIPProvider, AIPModel } from '@ontology/ontology-core';
 
+// 凭据缺省链与 init-database.mjs / start.ps1 一致（方案 B）：META_DATABASE_URL > PG* 环境变量 > 本地 postgres 超管
+const enc = encodeURIComponent;
 const META_URL =
   process.env.META_DATABASE_URL ||
-  'postgresql://ontology:ontology@localhost:5432/ontology';
+  `postgresql://${enc(process.env.PGUSER || 'postgres')}:${enc(process.env.PGPASSWORD || 'Njzf1984!(*$!!!')}@${process.env.PGHOST || '127.0.0.1'}:${process.env.PGPORT || '5432'}/ontology`;
 
 const pool = new Pool({ connectionString: META_URL });
 const repo = new PostgresMetadataRepository(pool);

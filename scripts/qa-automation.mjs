@@ -6,7 +6,10 @@ import http from 'node:http';
 import pg from 'pg';
 
 const API = process.env.API_BASE ?? 'http://localhost:4000';
-const DB = process.env.DATABASE_URL ?? 'postgresql://ontology:ontology@localhost:5432/ontology';
+// 凭据缺省链与 init-database.mjs / start.ps1 一致（方案 B）：DATABASE_URL > PG* 环境变量 > 本地 postgres 超管
+const enc = encodeURIComponent;
+const DB = process.env.DATABASE_URL
+  ?? `postgresql://${enc(process.env.PGUSER || 'postgres')}:${enc(process.env.PGPASSWORD || 'Njzf1984!(*$!!!')}@${process.env.PGHOST || '127.0.0.1'}:${process.env.PGPORT || '5432'}/ontology`;
 const { Pool } = pg;
 const pool = new Pool({ connectionString: DB });
 
